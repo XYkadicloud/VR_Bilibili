@@ -868,7 +868,7 @@ private fun VrBiliPlayerPage(state: VrBiliUiState, callbacks: VrBiliCallbacks, v
                     }
                 }
                 if (showSideComments) {
-                    val commentsWidth = (maxWidth * (if (state.isVrMode) .31f else .34f))
+                    val commentsWidth = (this@BoxWithConstraints.maxWidth * (if (state.isVrMode) .31f else .34f))
                         .coerceIn(if (sideBySide) 180.dp else 220.dp, 430.dp)
                     VrBiliCommentsPanel(
                         video = video,
@@ -1100,6 +1100,7 @@ private fun CommentPanelMessage(title: String, detail: String, modifier: Modifie
         }
     }
 }
+
 
 
 

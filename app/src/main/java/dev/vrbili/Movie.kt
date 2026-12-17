@@ -69,7 +69,8 @@ internal class Movie(activity: Activity, private val vm: BilibiliViewModel) {
         player.addListener(object : Player.Listener {
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 if (videoSize.width > 0 && videoSize.height > 0) {
-                    ratio = videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height
+                    val decodedRatio = videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height
+                    ratio = if (videoSize.unappliedRotationDegrees % 180 != 0) 1f / decodedRatio else decodedRatio
                 }
             }
 
@@ -186,6 +187,7 @@ internal class Movie(activity: Activity, private val vm: BilibiliViewModel) {
                         }
                     },
                     modifier = Modifier.fillMaxSize(),
+                    onReset = null,
                     onRelease = { view ->
                         view.player = null
                         if (flatView === view) flatView = null
@@ -197,7 +199,9 @@ internal class Movie(activity: Activity, private val vm: BilibiliViewModel) {
             when {
                 message != null -> Text(message, Modifier.padding(12.dp), color = Color.White)
                 !valid || pending -> CircularProgressIndicator(color = Color(0xFFFF77AA))
-                state.danmakuEnabled && selected != null -> Comments(selected.page?.cid ?: selected.video.cid)
+            }
+            if (valid && state.danmakuEnabled && selected != null) {
+                Comments(selected.page?.cid ?: selected.video.cid)
             }
         }
     }
@@ -254,7 +258,7 @@ internal class Movie(activity: Activity, private val vm: BilibiliViewModel) {
         return pos
     }
 
-    private fun duration(): Long = if (sources.size == 1 && player.duration > 0) player.duration
+    private fun duration(): Long = if (sources.size == 1 && player.duration > 0L) player.duration
         else sources.sumOf { it.durationMilliseconds }
 
     fun seek(fraction: Float) {
@@ -263,7 +267,10 @@ internal class Movie(activity: Activity, private val vm: BilibiliViewModel) {
     }
 
     fun skip(delta: Long) {
-        if (sources.isNotEmpty()) seekTo((position() + delta).coerceAtLeast(0L))
+        if (sources.isEmpty()) return
+        val target = (position() + delta).coerceAtLeast(0L)
+        val total = duration()
+        seekTo(if (total > 0L) target.coerceAtMost(total) else target)
     }
 
     private fun seekTo(time: Long) {

@@ -11,9 +11,9 @@ local.properties
 *.jks
 *.keystore
 *.pem
-*.zip
 *.env
 .env*
 secrets.*
 captures/
 out/
+*.zip
