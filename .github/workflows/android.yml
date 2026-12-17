@@ -43,6 +43,8 @@ jobs:
       - name: Set up Android SDK
         if: steps.aar.outputs.cache-hit != 'true'
         uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
 
       - name: Install SDK, NDK, and CMake
         if: steps.aar.outputs.cache-hit != 'true'
@@ -213,6 +215,8 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
 
       - name: Install Android SDK packages
         shell: bash
@@ -308,3 +312,4 @@ jobs:
           path: app/build/outputs/apk/**/*.apk
           if-no-files-found: error
           retention-days: 7
+
