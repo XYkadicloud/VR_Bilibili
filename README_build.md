@@ -21,32 +21,34 @@ APK 和 Cardboard AAR 都保留 7 天。两种 ABI 的任务并行运行，每�
 
 ## 在 MuMu 中安装
 
-MuMu 自带的 ADB 常见路径如下，若安装目录不同，请按本机路径调整。
+先启动 MuMu。以下是本机 MuMu 15 的 ADB 路径与已使用过的连接地址，其他安装或实例请按实际地址调整。
 
 ```powershell
 $adb = 'C:\Program Files\Netease\MuMuPlayer\nx_device\15.0\shell\adb.exe'
+& $adb connect 127.0.0.1:16384
 & $adb devices -l
 ```
 
-确认 MuMu 已启动，设备状态显示为 `device`，然后在 APK 所在目录安装。当前设备序列号是 `emulator-5554`，其他 MuMu 实例请使用 `adb devices -l` 显示的序列号。
+设备状态显示为 `device` 后，解压云端 artifact，在 APK 所在目录执行安装。以下假定解压后的文件名为 `app-debug.apk`，若已重命名请替换文件名。
 
 ```powershell
-& $adb -s emulator-5554 install -r .\app-debug.apk
+$serial = '127.0.0.1:16384'
+& $adb -s $serial install -r .\app-debug.apk
+& $adb -s $serial shell am start -n dev.vrbili.spatial/dev.vrbili.MainActivity
 ```
 
-若要清理应用登录状态、历史、缓存和设置后再安装，当前 Debug 包名为 `dev.vrbili.debug`。
+0.3 预览版包名为 `dev.vrbili.spatial`。旧 `dev.vrbili.preview` 与 `dev.vrbili.debug` 会保留共存，不需要卸载或清空旧版数据。不同包名的登录状态、历史和收藏各自保存。
 
-```powershell
-& $adb -s emulator-5554 shell pm clear dev.vrbili.debug
-& $adb -s emulator-5554 install .\app-debug.apk
-```
+## 在手机上安装
 
-`pm clear` 会删除该应用的本地数据，只在需要干净测试环境时执行。
+从 Actions 下载 `vrbilibili-arm64-v8a-debug-apk`，解压后将 APK 传入 ARM64 Android 手机安装。设备可能要求为文件管理器允许“安装未知应用”。本项目最低支持 Android 7.0（API 24），Cardboard 头部转动体验需要陀螺仪。
 
 ## 手机存储
 
-应用清单使用 `android:installLocation="preferExternal"`，系统会优先将应用安装到 SD 卡。SD 卡被拔出或切换到会卸载 SD 卡的 USB 大容量存储模式时，Android 会终止应用，卡重新挂载前应用不可使用。
+应用清单使用 `android:installLocation="preferExternal"`，请求系统优先在外部存储安装，实际位置取决于设备和系统策略。SD 卡卸载、物理拔出或切换到会卸载 SD 卡的 USB 大容量存储模式时，Android 会终止应用，卡重新挂载前应用不可使用。APK 按 ABI 分别构建，避免在手机包中携带模拟器原生库。
 
 ## 验证状态
 
-本机 MuMu 已通过自带 ADB 确认在线，报告 ABI 为 `x86_64`、Android 15。当前只完成工作流静态配置，没有本地编译。Cardboard AAR、两种 APK、手机安装和 MuMu 启动情况都需要等 GitHub Actions 运行及实际安装后才能验证。
+本机 MuMu 曾通过 ADB 确认在线，ABI 为 `x86_64`、Android 15。0.2 的 ARM64 / x86_64 APK 和 Cardboard AAR 已在 GitHub Actions 构建成功，43 项 JVM 测试通过。0.2 已在 MuMu 验证应用启动、真实热门数据、本地视频播放和双眼影院显示。
+
+0.3 空间版本轮等待 GitHub Actions 构建和 MuMu 复测。没有进行本地 Gradle 编译。真手机头显、真实手柄和全景片源尚未验证。B 站 CDN 曾返回 HTTP 403，评论仍有失败情况，不能将构建成功理解为完整 B 站业务功能已经可用。官方网页登录与本人 Cookie 认证流程也尚未完成真人验证。

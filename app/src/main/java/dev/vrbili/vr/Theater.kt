@@ -790,8 +790,10 @@ class Theater(
             uniform float uHasImage;
             varying vec2 vTexCoord;
             void main() {
-              float horizon = exp(-pow((vTexCoord.y - 0.54) * 6.0, 2.0));
-              float glow = exp(-pow((vTexCoord.x - 0.5) * 5.0, 2.0));
+              float hy = (vTexCoord.y - 0.54) * 6.0;
+              float gx = (vTexCoord.x - 0.5) * 5.0;
+              float horizon = exp(-hy * hy);
+              float glow = exp(-gx * gx);
               vec3 space = mix(vec3(0.016, 0.023, 0.047), vec3(0.038, 0.074, 0.12), horizon);
               space += vec3(0.014, 0.022, 0.034) * horizon * glow;
               vec3 room = texture2D(uTexture, vTexCoord).rgb * 0.48;
