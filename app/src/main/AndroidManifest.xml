@@ -9,7 +9,7 @@
         android:name=".VrBilibiliApplication"
         android:allowBackup="false"
         android:icon="@drawable/ic_app"
-        android:label="VR哔哩"
+        android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.VRBilibili"
         android:usesCleartextTraffic="false">

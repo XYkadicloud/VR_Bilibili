@@ -591,7 +591,7 @@ private fun VrFeedPager(
                         Text("${video.author}  ·  ${video.views}播放", color = VrTextMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 3.dp))
                         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 3.dp), verticalAlignment = Alignment.CenterVertically) {
                             FeedAction(if (state.isPlaying) "暂停" else "播放", if (state.isPlaying) BiliGlyph.PAUSE else BiliGlyph.PLAY, "feed-play-${video.id}", callbacks, callbacks.onPlayPause)
-                            FeedAction("点赞", BiliGlyph.LIKE, "feed-like-${video.id}", callbacks) { callbacks.onLike(video) }
+                            FeedAction("官网点赞 ↗", BiliGlyph.LIKE, "feed-like-${video.id}", callbacks) { callbacks.onLike(video) }
                             FeedAction("收藏", BiliGlyph.FAVORITE, "feed-favorite-${video.id}", callbacks) { callbacks.onFavorite(video) }
                             FeedAction("评论", BiliGlyph.COMMENT, "feed-comment-${video.id}", callbacks) {
                                 callbacks.onOpenVideo(video)
@@ -665,7 +665,7 @@ private fun VrBiliProfilePage(state: VrBiliUiState, callbacks: VrBiliCallbacks) 
                     Text(if (state.profileName == null) "历史、收藏与稍后再看保存在本机" else "VR 观看记录与账户中心", color = VrTextMuted)
                 }
                 androidx.compose.material3.Button(onClick = callbacks.onLogin, modifier = Modifier.vrClickTarget("profile-login", callbacks, callbacks.onLogin)) {
-                    Text(if (state.profileName == null) "官网登录" else "空间")
+                    Text(if (state.profileName == null) "去官网登录 ↗" else "空间 ↗")
                 }
             }
         }
@@ -726,24 +726,33 @@ private fun VrVideoContent(
             else {
                 val gridState = rememberLazyGridState()
                 val scope = rememberCoroutineScope()
-                Column(modifier.fillMaxSize()) {
-                    LazyVerticalGrid(
-                        state = gridState,
-                        modifier = Modifier.weight(1f),
-                        columns = GridCells.Adaptive(minSize = 156.dp),
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 2.dp, end = 2.dp, top = 6.dp, bottom = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(11.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
-                        items(load.value, key = { it.id }) { video -> VrVideoCard(video, callbacks) { callbacks.onOpenVideo(video) } }
+                BoxWithConstraints(modifier.fillMaxSize()) {
+                    val columns = when {
+                        maxWidth >= 1120.dp -> 5
+                        maxWidth >= 800.dp -> 4
+                        maxWidth >= 520.dp -> 3
+                        maxWidth >= 268.dp -> 2
+                        else -> 1
                     }
-                    val mayFetch = page == VrBiliPage.HOME
-                    if (gridState.canScrollBackward || gridState.canScrollForward || mayFetch) {
-                        PageStepper(
-                            callbacks, "list", gridState.canScrollBackward, gridState.canScrollForward,
-                            if (mayFetch) callbacks.onLoadMore else null,
-                        ) { direction ->
-                            scope.launch { gridState.animateScrollBy(gridState.layoutInfo.viewportSize.height * .84f * direction) }
+                    Column(Modifier.fillMaxSize()) {
+                        LazyVerticalGrid(
+                            state = gridState,
+                            modifier = Modifier.weight(1f),
+                            columns = GridCells.Fixed(columns),
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 2.dp, end = 2.dp, top = 6.dp, bottom = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(11.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            items(load.value, key = { it.id }) { video -> VrVideoCard(video, callbacks, compactMetadata = columns >= 4) { callbacks.onOpenVideo(video) } }
+                        }
+                        val mayFetch = page == VrBiliPage.HOME
+                        if (gridState.canScrollBackward || gridState.canScrollForward || mayFetch) {
+                            PageStepper(
+                                callbacks, "list", gridState.canScrollBackward, gridState.canScrollForward,
+                                if (mayFetch) callbacks.onLoadMore else null,
+                            ) { direction ->
+                                scope.launch { gridState.animateScrollBy(gridState.layoutInfo.viewportSize.height * .84f * direction) }
+                            }
                         }
                     }
                 }
@@ -789,31 +798,64 @@ private fun VrEmptyState(title: String, message: String, onRetry: () -> Unit, sh
 }
 
 @Composable
-private fun VrVideoCard(video: VrBiliVideo, callbacks: VrBiliCallbacks, onClick: () -> Unit) {
+private fun VrVideoCard(
+    video: VrBiliVideo,
+    callbacks: VrBiliCallbacks,
+    compactMetadata: Boolean = false,
+    onClick: () -> Unit,
+) {
     var focused by remember { mutableStateOf(false) }
     Card(
-        modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused }.vrClickTarget("video-${video.id}", callbacks, onClick).clickable(onClick = onClick).then(if (focused) Modifier.border(2.dp, BiliPink, RoundedCornerShape(14.dp)) else Modifier),
+        modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused }
+            .vrClickTarget("video-${video.id}", callbacks, onClick).clickable(onClick = onClick)
+            .then(if (focused) Modifier.border(2.dp, Ice, RoundedCornerShape(14.dp)) else Modifier),
         colors = CardDefaults.cardColors(containerColor = VrPanel),
         shape = RoundedCornerShape(14.dp),
     ) {
         Column {
-            Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Brush.linearGradient(listOf(Color(0xFF343D5B), Color(0xFF202536))))) {
-                if (!video.coverUrl.isNullOrBlank()) AsyncImage(model = video.coverUrl, contentDescription = video.title, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                if (video.isLive) Surface(Modifier.align(Alignment.TopStart).padding(8.dp), color = Color(0xFFD94E76), shape = RoundedCornerShape(7.dp)) {
-                    Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        BiliIcon(BiliGlyph.LIVE, Modifier.size(14.dp))
+            Box(
+                Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+                    .background(Brush.linearGradient(listOf(Color(0xFF343D5B), Color(0xFF202536)))),
+            ) {
+                if (!video.coverUrl.isNullOrBlank()) AsyncImage(
+                    model = video.coverUrl, contentDescription = video.title,
+                    modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop,
+                )
+                if (video.isLive) Surface(
+                    Modifier.align(Alignment.TopStart).padding(7.dp),
+                    color = Color(0xFFD94E76), shape = RoundedCornerShape(7.dp),
+                ) {
+                    Row(Modifier.padding(horizontal = 7.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                        BiliIcon(BiliGlyph.LIVE, Modifier.size(13.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("直播", fontSize = 10.sp, fontWeight = FontWeight.Bold)
                     }
                 }
-                if (video.duration.isNotBlank()) Surface(Modifier.align(Alignment.BottomEnd).padding(7.dp), color = Color.Black.copy(alpha = .75f), shape = RoundedCornerShape(4.dp)) { Text(video.duration, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)) }
+                if (video.duration.isNotBlank()) Surface(
+                    Modifier.align(Alignment.BottomEnd).padding(6.dp),
+                    color = Color.Black.copy(alpha = .78f), shape = RoundedCornerShape(4.dp),
+                ) { Text(video.duration, fontSize = 10.sp, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)) }
             }
-            Column(Modifier.padding(11.dp)) {
-                Text(video.title, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, lineHeight = 19.sp)
-                if (video.subtitle.isNotBlank()) Text(video.subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis, color = VrTextMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
-                Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(video.author.ifBlank { "未知UP主" }, color = VrTextMuted, fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (video.views.isNotBlank()) Text("${video.views}播放", color = VrTextMuted, fontSize = 11.sp)
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = if (compactMetadata) 11.dp else 9.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    video.title, modifier = Modifier.fillMaxWidth(),
+                    maxLines = 2, minLines = 2, overflow = TextOverflow.Ellipsis,
+                    fontWeight = FontWeight.SemiBold,
+                    lineHeight = 20.sp, fontSize = 15.sp,
+                )
+                Row(Modifier.fillMaxWidth().padding(top = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        video.author.ifBlank { "未知UP主" }, color = VrTextMuted,
+                        fontSize = 12.sp, lineHeight = 16.sp,
+                        modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    if (video.views.isNotBlank()) {
+                        Spacer(Modifier.width(4.dp))
+                        Text("${video.views} 播放", color = VrTextMuted, fontSize = 11.sp, lineHeight = 16.sp, maxLines = 1)
+                    }
                 }
             }
         }
@@ -823,124 +865,126 @@ private fun VrVideoCard(video: VrBiliVideo, callbacks: VrBiliCallbacks, onClick:
 @Composable
 private fun VrBiliPlayerPage(state: VrBiliUiState, callbacks: VrBiliCallbacks, videoSurface: (@Composable (VrBiliVideo, Modifier) -> Unit)?) {
     val video = state.activeVideo ?: return
-    val controlsVisible = state.controlsVisible
-    var settingsVisible by remember(video.id) { mutableStateOf(state.playerSettingsVisible) }
-    androidx.compose.runtime.LaunchedEffect(state.playerSettingsVisible) { settingsVisible = state.playerSettingsVisible }
-    val openComments = callbacks.onToggleComments
-    BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)
-        .then(if (!state.isVrMode) Modifier.statusBarsPadding().navigationBarsPadding() else Modifier)) {
-        val wide = maxWidth >= 720.dp
-        val sideBySide = wide || maxWidth > maxHeight || state.isVrMode
-        val showSideComments = sideBySide && state.commentsVisible
-        val commentsOpen = state.commentsVisible
-        val shortScreen = maxHeight < 500.dp
+    val local = video.id.startsWith("content://")
+    val commentsOpen = !local && state.commentsVisible
+    BoxWithConstraints(
+        Modifier.fillMaxSize().background(Color.Black)
+            .then(if (state.isVrMode) Modifier else Modifier.statusBarsPadding().navigationBarsPadding()),
+    ) {
+        val sideBySide = maxWidth > maxHeight || maxWidth >= 720.dp || state.isVrMode
+        val shortScreen = maxHeight < 440.dp
+        val showSideComments = sideBySide && commentsOpen
+        val panelWidth = (maxWidth * .275f).coerceIn(186.dp, 392.dp)
         Column(Modifier.fillMaxSize()) {
             Row(
                 Modifier.fillMaxWidth().background(Brush.horizontalGradient(listOf(Color(0xFF121824), Color(0xFF1B2030))))
-                    .padding(horizontal = if (state.isVrMode) 24.dp else 8.dp, vertical = 5.dp),
+                    .padding(horizontal = if (state.isVrMode) 22.dp else 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = callbacks.onBack, modifier = Modifier.vrClickTarget("player-back", callbacks, callbacks.onBack)) { BiliIcon(BiliGlyph.BACK, contentDescription = "返回") }
+                IconButton(onClick = callbacks.onBack, modifier = Modifier.vrClickTarget("player-back", callbacks, callbacks.onBack)) {
+                    BiliIcon(BiliGlyph.BACK, contentDescription = "返回")
+                }
                 Text(video.title, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f), fontWeight = FontWeight.Bold, fontSize = if (state.isVrMode) 19.sp else 16.sp)
-                if (state.isVrMode || sideBySide) TextButton(
-                    onClick = openComments,
-                    modifier = Modifier.vrClickTarget("player-comments-toggle", callbacks, openComments),
+                if (sideBySide && !local) TextButton(
+                    onClick = callbacks.onToggleComments,
+                    modifier = Modifier.vrClickTarget("player-comments-toggle", callbacks, callbacks.onToggleComments),
                 ) {
                     BiliIcon(BiliGlyph.COMMENT, tint = if (commentsOpen) BiliPink else VrTextMuted, contentDescription = "评论窗口")
                     Spacer(Modifier.width(5.dp))
                     Text(if (commentsOpen) "收起评论" else "评论")
                 }
-                IconButton(onClick = callbacks.onToggleVr, modifier = Modifier.vrClickTarget("player-vr", callbacks, callbacks.onToggleVr)) { BiliIcon(BiliGlyph.VR, contentDescription = "切换VR") }
+                IconButton(onClick = callbacks.onToggleVr, modifier = Modifier.vrClickTarget("player-vr", callbacks, callbacks.onToggleVr)) {
+                    BiliIcon(BiliGlyph.VR, contentDescription = "切换VR")
+                }
             }
             Row(
-                Modifier.fillMaxWidth().weight(1f).padding(horizontal = if (state.isVrMode) 22.dp else 8.dp, vertical = 7.dp),
+                Modifier.fillMaxWidth().weight(1f).padding(horizontal = if (state.isVrMode) 18.dp else 8.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(if (showSideComments) 14.dp else 0.dp),
             ) {
-                Box(
-                    Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(16.dp)).background(Color(0xFF050505))
-                        .border(1.dp, Color.White.copy(alpha = .09f), RoundedCornerShape(16.dp)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (videoSurface != null) {
-                        videoSurface(video, Modifier.fillMaxSize())
-                    } else {
-                        Text("播放器尚未连接", color = Color.DarkGray, fontSize = 18.sp)
+                Column(Modifier.weight(1f).fillMaxHeight()) {
+                    Box(
+                        Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(16.dp)).background(Color(0xFF050505))
+                            .border(1.dp, Color.White.copy(alpha = .09f), RoundedCornerShape(16.dp)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (videoSurface != null) videoSurface(video, Modifier.fillMaxSize())
+                        else Text("播放器尚未连接", color = VrTextMuted)
+                    }
+                    if (state.controlsVisible) {
+                        Slider(
+                            value = state.progress.coerceIn(0f, 1f),
+                            onValueChange = callbacks.onSeek,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp).height(if (shortScreen) 22.dp else 28.dp),
+                            colors = androidx.compose.material3.SliderDefaults.colors(thumbColor = BiliPink, activeTrackColor = BiliPink),
+                        )
+                        PlaybackStrip(state, callbacks, video, local, sideBySide)
                     }
                 }
                 if (showSideComments) {
-                    val commentsWidth = (this@BoxWithConstraints.maxWidth * (if (state.isVrMode) .31f else .34f))
-                        .coerceIn(if (sideBySide) 180.dp else 220.dp, 430.dp)
-                    VrBiliCommentsPanel(
-                        video = video,
-                        load = state.comments,
-                        callbacks = callbacks,
-                        modifier = Modifier.width(commentsWidth).fillMaxHeight(),
-                    )
-                }
-            }
-            if (controlsVisible) {
-                Slider(
-                    value = state.progress.coerceIn(0f, 1f),
-                    onValueChange = callbacks.onSeek,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp).height(30.dp),
-                    colors = androidx.compose.material3.SliderDefaults.colors(thumbColor = BiliPink, activeTrackColor = BiliPink),
-                )
-                Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 1.dp),
-                    horizontalArrangement = Arrangement.spacedBy(if (state.isVrMode) 6.dp else 0.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    PlayerIconAction(if (state.isPlaying) "暂停" else "播放", if (state.isPlaying) BiliGlyph.PAUSE else BiliGlyph.PLAY, callbacks, "player-play", callbacks.onPlayPause, emphasized = true)
-                    if (state.isVrMode) {
-                        PlayerTextAction("后退", "5%", callbacks, "player-seek-back", { callbacks.onSeek((state.progress - .05f).coerceAtLeast(0f)) })
-                        PlayerTextAction("快进", "5%", callbacks, "player-seek-forward", { callbacks.onSeek((state.progress + .05f).coerceAtMost(1f)) })
-                    }
-                    PlayerIconAction("点赞", BiliGlyph.LIKE, callbacks, "player-like", { callbacks.onLike(video) })
-                    PlayerIconAction("收藏", BiliGlyph.FAVORITE, callbacks, "player-favorite", { callbacks.onFavorite(video) })
-                    PlayerIconAction("稍后再看", BiliGlyph.WATCH_LATER, callbacks, "player-watch-later", { callbacks.onWatchLater(video) })
-                    PlayerIconAction(if (commentsOpen) "收起评论" else "评论", BiliGlyph.COMMENT, callbacks, "player-comment", openComments, active = commentsOpen)
-                    PlayerIconAction("分享", BiliGlyph.SHARE, callbacks, "player-share", { callbacks.onShare(video) })
-                }
-                Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 9.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    PlayerIconAction("更多设置", BiliGlyph.MORE, callbacks, "player-more", {
-                        settingsVisible = !settingsVisible
-                        callbacks.onMorePlayerActions()
-                    }, active = settingsVisible)
-                    PlayerIconAction(if (state.muted) "取消静音" else "静音", if (state.muted) BiliGlyph.VOLUME_OFF else BiliGlyph.VOLUME, callbacks, "player-mute", callbacks.onToggleMute, active = state.muted)
-                    PlayerTextAction("倍速", state.speedLabel, callbacks, "player-speed", callbacks.onChangeSpeed)
-                    PlayerTextAction("清晰度", state.qualityLabel, callbacks, "player-quality", callbacks.onChangeQuality)
-                    PlayerTextAction("弹幕", if (state.danmakuEnabled) "开启" else "关闭", callbacks, "player-danmaku", callbacks.onToggleDanmaku, active = state.danmakuEnabled)
-                    PlayerTextAction("分P", state.partLabel.ifBlank { if (state.hasMoreParts) "下一P" else "单P" }, callbacks, "player-next-part", callbacks.onNextPart, enabled = state.hasMoreParts)
-                    PlayerTextAction("本地视频", "选择", callbacks, "player-local", callbacks.onPickVideo)
-                    PlayerTextAction("外部打开", "应用", callbacks, "player-external", { callbacks.onOpenExternal(video) })
-                }
-                if (settingsVisible) {
-                    Row(
-                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 3.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        PlayerSettingButton("画面", state.projectionLabel, callbacks, "projection", selected = state.panorama) { callbacks.onCycleProjection() }
-                        PlayerSettingButton("立体", state.stereoLabel, callbacks, "stereo") { callbacks.onCycleStereo() }
-                        PlayerSettingButton("环境", state.environmentLabel, callbacks, "environment") { callbacks.onCycleEnvironment() }
-                        if (state.hasMoreParts) {
-                            OutlinedButton(onClick = callbacks.onNextPart, modifier = Modifier.height(48.dp).vrClickTarget("part-next", callbacks, callbacks.onNextPart)) {
-                                Text("下一分P")
-                            }
-                        }
-                    }
+                    VrBiliCommentsPanel(video, state.comments, callbacks, Modifier.width(panelWidth).fillMaxHeight())
                 }
             }
             if (!sideBySide && commentsOpen) {
                 VrBiliCommentsPanel(video, state.comments, callbacks,
-                    Modifier.fillMaxWidth().weight(1.05f).padding(horizontal = 10.dp, vertical = 4.dp))
+                    Modifier.fillMaxWidth().weight(.72f).padding(horizontal = 10.dp, vertical = 4.dp))
             }
-            if (!shortScreen || state.isVrMode) VrBiliBottomDock(state.page, state.isVrMode, callbacks)
+            VrBiliBottomDock(state.page, state.isVrMode, callbacks)
         }
+    }
+}
+
+@Composable
+private fun PlaybackStrip(
+    state: VrBiliUiState,
+    callbacks: VrBiliCallbacks,
+    video: VrBiliVideo,
+    local: Boolean,
+    sideBySide: Boolean,
+) {
+    // Keep the primary controls anchored below the video and separate from comment scrolling.
+    ControlRow {
+        PlayerIconAction(if (state.isPlaying) "暂停" else "播放", if (state.isPlaying) BiliGlyph.PAUSE else BiliGlyph.PLAY,
+            callbacks, "player-play", callbacks.onPlayPause, emphasized = true)
+        if (state.isVrMode) {
+            PlayerTextAction("后退", "5%", callbacks, "player-seek-back", { callbacks.onSeek((state.progress - .05f).coerceAtLeast(0f)) })
+            PlayerTextAction("快进", "5%", callbacks, "player-seek-forward", { callbacks.onSeek((state.progress + .05f).coerceAtMost(1f)) })
+        }
+        PlayerIconAction(if (state.muted) "取消静音" else "静音", if (state.muted) BiliGlyph.VOLUME_OFF else BiliGlyph.VOLUME,
+            callbacks, "player-mute", callbacks.onToggleMute, active = state.muted)
+        if (!local && !sideBySide) PlayerIconAction(if (state.commentsVisible) "收起评论" else "评论",
+            BiliGlyph.COMMENT, callbacks, "player-comment", callbacks.onToggleComments, active = state.commentsVisible)
+        PlayerIconAction(if (state.playerSettingsVisible) "收起设置" else "更多设置", BiliGlyph.MORE,
+            callbacks, "player-more", callbacks.onMorePlayerActions, active = state.playerSettingsVisible)
+        PlayerTextAction("倍速", state.speedLabel, callbacks, "player-speed", callbacks.onChangeSpeed)
+        if (!local) {
+            PlayerTextAction("清晰度", state.qualityLabel, callbacks, "player-quality", callbacks.onChangeQuality)
+            PlayerTextAction("弹幕", if (state.danmakuEnabled) "开" else "关", callbacks, "player-danmaku", callbacks.onToggleDanmaku, active = state.danmakuEnabled)
+            PlayerIconAction("收藏", BiliGlyph.FAVORITE, callbacks, "player-favorite", { callbacks.onFavorite(video) })
+            if (state.hasMoreParts) PlayerTextAction("下一P", state.partLabel, callbacks, "player-next-part", callbacks.onNextPart)
+        }
+    }
+    if (state.playerSettingsVisible) {
+        ControlRow {
+            PlayerSettingButton("画面", state.projectionLabel, callbacks, "projection", selected = state.panorama) { callbacks.onCycleProjection() }
+            PlayerSettingButton("立体", state.stereoLabel, callbacks, "stereo") { callbacks.onCycleStereo() }
+            PlayerSettingButton("环境", state.environmentLabel, callbacks, "environment") { callbacks.onCycleEnvironment() }
+            PlayerTextAction("本地", "选片", callbacks, "player-local", callbacks.onPickVideo)
+            if (!local) {
+                PlayerIconAction("稍后再看", BiliGlyph.WATCH_LATER, callbacks, "player-watch-later", { callbacks.onWatchLater(video) })
+                PlayerIconAction("官网点赞 ↗", BiliGlyph.LIKE, callbacks, "player-like", { callbacks.onLike(video) })
+                PlayerIconAction("分享", BiliGlyph.SHARE, callbacks, "player-share", { callbacks.onShare(video) })
+                PlayerTextAction("打开官网", "↗", callbacks, "player-external", { callbacks.onOpenExternal(video) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun ControlRow(content: @Composable RowScope.() -> Unit) {
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically, content = content)
     }
 }
 
@@ -1056,14 +1100,16 @@ private fun VrBiliCommentsPanel(
                 )
                 is VrBiliLoadState.Failed -> Column(Modifier.weight(1f).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                     CommentPanelMessage(title = "评论加载失败", detail = load.message, modifier = Modifier.weight(1f))
-                    if (load.canRetry) {
-                        OutlinedButton(
-                            onClick = { callbacks.onRetryComments(video) },
-                            modifier = Modifier.padding(top = 8.dp).height(50.dp).vrClickTarget("comments-retry", callbacks) { callbacks.onRetryComments(video) },
-                        ) {
-                            BiliIcon(BiliGlyph.RETRY, tint = BiliPink, contentDescription = "重试评论")
-                            Spacer(Modifier.width(7.dp))
-                            Text("重试")
+                    ControlRow {
+                        val goWeb = { callbacks.onOpenExternal(video) }
+                        TextButton(onClick = goWeb, modifier = Modifier.vrClickTarget("comments-web", callbacks, goWeb)) {
+                            Text("去官网查看 ↗", color = Ice, fontSize = 12.sp)
+                        }
+                        if (load.canRetry) {
+                            val retry = { callbacks.onRetryComments(video) }
+                            TextButton(onClick = retry, modifier = Modifier.vrClickTarget("comments-retry", callbacks, retry)) {
+                                Text("重试")
+                            }
                         }
                     }
                 }

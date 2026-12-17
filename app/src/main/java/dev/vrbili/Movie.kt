@@ -55,10 +55,13 @@ internal class Movie(activity: Activity, private val vm: BilibiliViewModel) {
     private var pending by mutableStateOf(false)
     private var errorText by mutableStateOf<String?>(null)
     private var flatView: PlayerView? = null
+    private val official = OfficialPlayer(vm)
+    private var useEmbed by mutableStateOf(false)
 
     var foreground = false
         set(value) {
             field = value
+            if (value) official.resume()
             if (value && resumePlayback && !released) {
                 resumePlayback = false
                 player.play()
@@ -81,7 +84,15 @@ internal class Movie(activity: Activity, private val vm: BilibiliViewModel) {
             override fun onPlayerError(error: PlaybackException) {
                 val index = player.currentMediaItemIndex
                 val part = sources.getOrNull(index) ?: return
-                if (error.errorCode in 2000..2999 && routes[index] < part.backupUrls.size) {
+                val status = generateSequence<Throwable>(error) { it.cause }
+                    .filterIsInstance<androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException>()
+                    .firstOrNull()?.responseCode
+                if (status in listOf(401, 403, 412, 429) && part.url.startsWith("https://")) {
+                    resumePlayback = false
+                    pending = false
+                    useEmbed = true
+                    vm.announce("直连被拒绝（HTTP " + status + "），切换至 B 站官方嵌入播放器")
+                } else if (error.errorCode in 2000..2999 && routes[index] < part.backupUrls.size) {
                     routes[index]++
                     prepare(index, player.currentPosition, player.playWhenReady)
                 } else {
@@ -122,6 +133,7 @@ internal class Movie(activity: Activity, private val vm: BilibiliViewModel) {
             if (released) return@LaunchedEffect
             val samePart = key == previous && sources.isNotEmpty()
             previous = key
+            useEmbed = session?.error != null && VideoIds.parse(session.video.id) != null
             sources = items
             routes = IntArray(items.size)
             errorText = session?.error
@@ -136,7 +148,7 @@ internal class Movie(activity: Activity, private val vm: BilibiliViewModel) {
             val offset = if (samePart) player.currentPosition else 0L
             prepare(index, offset, !samePart || player.playWhenReady || resumePlayback)
             while (isActive && !released) {
-                if (foreground) {
+                if (foreground && !useEmbed) {
                     val length = duration()
                     vm.setPlaybackProgress(if (length > 0) position().toFloat() / length else 0f, player.isPlaying)
                 }
@@ -159,7 +171,7 @@ internal class Movie(activity: Activity, private val vm: BilibiliViewModel) {
             "上下" -> 2f
             else -> 1f
         }
-        val valid = selected != null && selected.sources.isNotEmpty() && errorText == null
+        val valid = selected != null && selected.sources.isNotEmpty() && errorText == null && !useEmbed
         DisposableEffect(area, aspect, state.isVrMode, valid) {
             val box = area
             if (box != null && !box.isEmpty && state.isVrMode && valid && aspect > 0f) {
@@ -196,7 +208,9 @@ internal class Movie(activity: Activity, private val vm: BilibiliViewModel) {
                 )
             }
             val message = selected?.error ?: errorText
+            val bv = if (useEmbed && selected != null) VideoIds.parse(video.id) else null
             when {
+                bv != null -> official.Screen(bv, selected?.page?.page ?: 1, state)
                 message != null -> Text(message, Modifier.padding(12.dp), color = Color.White)
                 !valid || pending -> CircularProgressIndicator(color = Color(0xFFFF77AA))
             }
@@ -262,11 +276,13 @@ internal class Movie(activity: Activity, private val vm: BilibiliViewModel) {
         else sources.sumOf { it.durationMilliseconds }
 
     fun seek(fraction: Float) {
+        if (useEmbed) return official.seek(fraction)
         val total = duration()
         if (total > 0 && fraction.isFinite()) seekTo((total * fraction.coerceIn(0f, 1f)).toLong())
     }
 
     fun skip(delta: Long) {
+        if (useEmbed) return official.skip(delta)
         if (sources.isEmpty()) return
         val target = (position() + delta).coerceAtLeast(0L)
         val total = duration()
@@ -285,6 +301,7 @@ internal class Movie(activity: Activity, private val vm: BilibiliViewModel) {
     }
 
     fun toggle() {
+        if (useEmbed) return official.toggle()
         if (released || !foreground || sources.isEmpty()) return
         if (player.playerError != null) {
             routes.fill(0)
@@ -296,6 +313,7 @@ internal class Movie(activity: Activity, private val vm: BilibiliViewModel) {
     }
 
     fun pause() {
+        official.pause()
         resumePlayback = resumePlayback || player.playWhenReady
         foreground = false
         player.pause()

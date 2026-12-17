@@ -14,14 +14,18 @@ android {
         applicationId = "dev.vrbili"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
         ndk { abiFilters += targetAbi.get() }
     }
 
     buildTypes {
-        debug { applicationIdSuffix = ".debug" }
+        debug {
+            applicationIdSuffix = ".preview"
+            resValue("string", "app_name", "VR哔哩 · 预览")
+        }
         release {
+            resValue("string", "app_name", "VR哔哩")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
