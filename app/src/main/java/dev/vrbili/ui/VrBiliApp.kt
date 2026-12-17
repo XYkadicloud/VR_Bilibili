@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -101,10 +102,10 @@ private val VrTextMuted = Color(0xFFABB6CD)
 private val Ice = Color(0xFF80DAFA)
 
 /** Small self-drawn glyph set avoids packaging the entire extended Material icon font. */
-private enum class BiliGlyph { HOME, CATEGORY, DYNAMIC, PROFILE, SEARCH, VR, RECENTER, BACK, LIKE, FAVORITE, COMMENT, SHARE, PLAY, PAUSE, VOLUME, VOLUME_OFF, SPEED, MORE, HISTORY, WATCH_LATER, LIVE, RETRY }
+internal enum class BiliGlyph { HOME, CATEGORY, DYNAMIC, PROFILE, SEARCH, VR, RECENTER, BACK, LIKE, FAVORITE, COMMENT, SHARE, PLAY, PAUSE, VOLUME, VOLUME_OFF, SPEED, MORE, HISTORY, WATCH_LATER, LIVE, RETRY }
 
 @Composable
-private fun BiliIcon(glyph: BiliGlyph, modifier: Modifier = Modifier, tint: Color = Color.White, contentDescription: String? = null) {
+internal fun BiliIcon(glyph: BiliGlyph, modifier: Modifier = Modifier, tint: Color = Color.White, contentDescription: String? = null) {
     androidx.compose.foundation.Canvas(modifier.size(22.dp).semantics { this.contentDescription = contentDescription ?: glyph.name.lowercase() }) {
         val sx = size.width / 24f
         val sy = size.height / 24f
@@ -230,6 +231,7 @@ data class VrBiliUiState(
     val activeVideo: VrBiliVideo? = null,
     val searchQuery: String = "",
     val isVrMode: Boolean = false,
+    val cinemaMode: Boolean = false,
     val isPlaying: Boolean = false,
     val progress: Float = 0f,
     val controlsVisible: Boolean = true,
@@ -295,6 +297,8 @@ class VrBiliCallbacks(
     val onNextPart: () -> Unit = {},
     val onLoadMore: () -> Unit = {},
     val onMoreComments: () -> Unit = {},
+    val onToggleCinema: () -> Unit = {},
+    val onSpatialPanelBoundsChanged: (String, Rect?) -> Unit = { _, _ -> },
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -316,7 +320,9 @@ fun VrBiliApp(
         ),
     ) {
         Surface(modifier = modifier.fillMaxSize(), color = VrNavy) {
-            if (state.activeVideo != null) {
+            if (state.isVrMode) {
+                SpatialWorkspace(state, callbacks, videoSurface)
+            } else if (state.activeVideo != null) {
                 VrBiliPlayerPage(state, callbacks, videoSurface)
             } else {
                 Scaffold(
@@ -353,6 +359,422 @@ fun VrBiliApp(
                     }
                 }
             }
+        }
+    }
+}
+
+/** Each surface is cropped out of this atlas and placed on its own plane by the VR renderer. */
+@Composable
+private fun SpatialWorkspace(
+    state: VrBiliUiState,
+    callbacks: VrBiliCallbacks,
+    videoSurface: (@Composable (VrBiliVideo, Modifier) -> Unit)?,
+) {
+    // A constant logical atlas keeps button hitboxes and text sizes independent of the phone's pixels.
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val atlasDensity = androidx.compose.ui.unit.Density((constraints.maxWidth / 1250f).coerceAtLeast(.4f))
+        androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides atlasDensity) {
+            androidx.compose.material3.ProvideTextStyle(MaterialTheme.typography.bodyLarge.copy(fontSize = 13.sp, lineHeight = 17.sp)) {
+                SpatialAtlas(state, callbacks, videoSurface)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpatialAtlas(
+    state: VrBiliUiState,
+    callbacks: VrBiliCallbacks,
+    videoSurface: (@Composable (VrBiliVideo, Modifier) -> Unit)?,
+) {
+    val feedVideos = (state.home as? VrBiliLoadState.Ready)?.value.orEmpty()
+    val video = state.activeVideo ?: if (state.feedMode) feedVideos.getOrNull(state.feedIndex) else null
+    val cinema = state.cinemaMode && video != null
+    BoxWithConstraints(Modifier.fillMaxSize().background(Color(0xFF080D17))) {
+        val atlasWidth = maxWidth
+        val atlasHeight = maxHeight
+        @Composable
+        fun window(id: String, x: Float, y: Float, w: Float, h: Float, content: @Composable () -> Unit) {
+            SpatialWindow(id, callbacks,
+                Modifier.offset(atlasWidth * (x / 1440f), atlasHeight * (y / 900f))
+                    .width(atlasWidth * (w / 1440f)).height(atlasHeight * (h / 900f)), content)
+        }
+        if (cinema) {
+            window("main", 155f, 10f, 1130f, 635f) {
+                if (video != null) SpatialVideo(video, videoSurface)
+            }
+            window("controls", 155f, 675f, 1130f, 180f) {
+                SpatialPlaybackControls(state, callbacks, video, cinema = true)
+            }
+        } else {
+            window("main", 345f, 20f, 750f, 465f) {
+                if (video != null) SpatialVideo(video, videoSurface)
+                else SpatialBrowser(state, callbacks)
+            }
+            window("left", 5f, 20f, 320f, 625f) {
+                SpatialLibrary(state, callbacks, video)
+            }
+            window("right", 1115f, 20f, 320f, 625f) {
+                SpatialSideWindow(state, callbacks, video)
+            }
+            window("controls", 345f, 505f, 750f, 145f) {
+                SpatialPlaybackControls(state, callbacks, video, cinema = false)
+            }
+            window("dock", 345f, 675f, 750f, 80f) {
+                SpatialDock(state, callbacks)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpatialWindow(
+    id: String,
+    callbacks: VrBiliCallbacks,
+    modifier: Modifier,
+    content: @Composable () -> Unit,
+) {
+    val report by rememberUpdatedState(callbacks.onSpatialPanelBoundsChanged)
+    DisposableEffect(id) { onDispose { report(id, null) } }
+    Surface(
+        modifier.onGloballyPositioned { report(id, it.boundsInWindow()) },
+        color = Color(0xFF141D2C),
+        shape = RoundedCornerShape(if (id == "main") 22.dp else 26.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF43516A).copy(alpha = .65f)),
+    ) {
+        Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(
+            Color(0xFF202B40).copy(alpha = .54f), Color(0xFF0E1624).copy(alpha = .7f),
+        )))) { content() }
+    }
+}
+
+@Composable
+private fun SpatialVideo(video: VrBiliVideo, videoSurface: (@Composable (VrBiliVideo, Modifier) -> Unit)?) {
+    Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+        if (videoSurface != null) videoSurface(video, Modifier.fillMaxSize())
+        else Text("播放器尚未连接", color = VrTextMuted)
+    }
+}
+
+@Composable
+private fun SpatialHeader(eyebrow: String, title: String, modifier: Modifier = Modifier) {
+    Column(modifier.padding(bottom = 12.dp)) {
+        Text(eyebrow, color = Ice, fontSize = 10.sp, letterSpacing = 2.sp, fontWeight = FontWeight.Medium)
+        Text(title, color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(top = 4.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun SpatialBrowser(state: VrBiliUiState, callbacks: VrBiliCallbacks) {
+    val load = when {
+        state.searchQuery.isNotBlank() -> state.searchResults
+        state.page == VrBiliPage.CATEGORIES -> state.category
+        state.page == VrBiliPage.PROFILE -> when (state.profileSection) {
+            VrBiliProfileSection.HISTORY -> state.history
+            VrBiliProfileSection.FAVORITES -> state.favorites
+            VrBiliProfileSection.WATCH_LATER -> state.watchLater
+        }
+        state.page == VrBiliPage.DYNAMIC -> state.dynamic
+        else -> state.home
+    }
+    val title = when {
+        state.searchQuery.isNotBlank() -> "搜索结果"
+        state.page == VrBiliPage.CATEGORIES -> state.selectedCategory.label
+        state.page == VrBiliPage.PROFILE -> when (state.profileSection) {
+            VrBiliProfileSection.HISTORY -> "观看历史"
+            VrBiliProfileSection.FAVORITES -> "我的收藏"
+            VrBiliProfileSection.WATCH_LATER -> "稍后再看"
+        }
+        state.page == VrBiliPage.DYNAMIC -> "关注动态"
+        else -> "为你发现"
+    }
+    Column(Modifier.fillMaxSize().padding(17.dp, 12.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            SpatialHeader("BILIBILI  /  DISCOVER", title, Modifier.weight(1f))
+            Text(if (state.searchQuery.isNotBlank()) state.searchQuery else "在空间中，发现好内容",
+                color = VrTextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 190.dp))
+        }
+        when (load) {
+            is VrBiliLoadState.Ready -> {
+                val videos = load.value
+                var page by remember(state.page, state.profileSection, state.selectedCategory, state.searchQuery) { mutableStateOf(0) }
+                val pages = ((videos.size + 5) / 6).coerceAtLeast(1)
+                val safePage = page.coerceIn(0, pages - 1)
+                if (videos.isEmpty()) SpatialMessage("这里暂时没有视频", "选择其他分类，或稍后刷新", Modifier.weight(1f))
+                else Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    repeat(2) { row ->
+                        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            repeat(3) { col ->
+                                val video = videos.getOrNull(safePage * 6 + row * 3 + col)
+                                Box(Modifier.weight(1f).fillMaxHeight()) {
+                                    if (video != null) SpatialBrowseCard(video, callbacks)
+                                }
+                            }
+                        }
+                    }
+                }
+                Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SpatialButton("上一页", "space-page-prev", callbacks, { page = (safePage - 1).coerceAtLeast(0) },
+                        enabled = safePage > 0, modifier = Modifier.weight(1f))
+                    Text("${safePage + 1} / $pages", color = VrTextMuted, fontSize = 11.sp)
+                    SpatialButton(if (safePage < pages - 1) "下一页" else if (state.page == VrBiliPage.HOME) "加载更多" else "刷新内容", "space-page-next", callbacks,
+                        { if (safePage < pages - 1) page = safePage + 1 else if (state.page == VrBiliPage.HOME) callbacks.onLoadMore() else callbacks.onRetry(state.page) },
+                        modifier = Modifier.weight(1f))
+                }
+            }
+            VrBiliLoadState.Loading -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = BiliPink, strokeWidth = 2.dp)
+            }
+            is VrBiliLoadState.Failed -> {
+                SpatialMessage("暂时无法加载", load.message, Modifier.weight(1f))
+                SpatialButton("重新加载", "space-browser-retry", callbacks, { callbacks.onRetry(state.page) }, Modifier.fillMaxWidth())
+            }
+            VrBiliLoadState.Empty -> SpatialMessage(if (state.page == VrBiliPage.DYNAMIC) "前往官方查看关注动态" else "这里暂时没有内容",
+                if (state.page == VrBiliPage.DYNAMIC) "在左侧打开 B 站官网，查看你的账号内容" else "从底栏切换分类，或选择一个本地视频", Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
+private fun SpatialBrowseCard(video: VrBiliVideo, callbacks: VrBiliCallbacks) {
+    val action = { callbacks.onOpenVideo(video) }
+    Column(Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp))
+        .vrClickTarget("space-video-${video.id}", callbacks, action).clickable(onClick = action)) {
+        Box(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFF28364A))) {
+            if (!video.coverUrl.isNullOrBlank()) AsyncImage(video.coverUrl, video.title,
+                modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .4f)))))
+            Text(video.duration, color = Color.White, fontSize = 10.sp,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(7.dp, 4.dp))
+        }
+        Text(video.title, color = Color.White, fontSize = 12.sp, lineHeight = 17.sp,
+            maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium,
+            modifier = Modifier.padding(top = 5.dp))
+        Text(video.author.ifBlank { "哔哩哔哩" }, color = VrTextMuted, fontSize = 10.sp,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun SpatialLibrary(state: VrBiliUiState, callbacks: VrBiliCallbacks, video: VrBiliVideo?) {
+    Column(Modifier.fillMaxSize().padding(17.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Surface(Modifier.size(35.dp), RoundedCornerShape(11.dp), color = BiliPink.copy(alpha = .15f)) {
+                Box(contentAlignment = Alignment.Center) { BiliIcon(BiliGlyph.LIVE, tint = BiliPink) }
+            }
+            Column(Modifier.padding(start = 9.dp)) {
+                Text("VR 哔哩", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Text("你的私人观影空间", color = VrTextMuted, fontSize = 10.sp)
+            }
+        }
+        Box(Modifier.padding(vertical = 5.dp).fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = .08f)))
+        if (video != null) {
+            Text(if (state.feedMode && state.activeVideo == null) "正在刷视频" else "正在观看", color = Ice, fontSize = 10.sp, letterSpacing = 2.sp)
+            Text(video.title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 17.sp,
+                lineHeight = 25.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
+            Text(video.author.ifBlank { if (video.id.startsWith("content://")) "本地媒体" else "哔哩哔哩" },
+                color = VrTextMuted, fontSize = 12.sp)
+            if (video.views.isNotBlank()) Text("${video.views} 次播放", color = VrTextMuted, fontSize = 11.sp)
+            Text(video.subtitle, color = VrTextMuted, fontSize = 11.sp, lineHeight = 18.sp,
+                maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            if (!video.id.startsWith("content://")) {
+                SpatialButton("收藏到本机", "space-favorite", callbacks, { callbacks.onFavorite(video) }, Modifier.fillMaxWidth(), glyph = BiliGlyph.FAVORITE)
+                SpatialButton("稍后再看", "space-watch-later", callbacks, { callbacks.onWatchLater(video) }, Modifier.fillMaxWidth(), glyph = BiliGlyph.WATCH_LATER)
+            }
+            if (state.hasMoreParts) SpatialButton("下一分 P  ${state.partLabel}", "space-next-part", callbacks, callbacks.onNextPart, Modifier.fillMaxWidth())
+            if (state.activeVideo != null) SpatialButton("返回浏览", "space-close-video", callbacks, callbacks.onBack, Modifier.fillMaxWidth(), glyph = BiliGlyph.BACK)
+            else SpatialButton("退出刷视频", "space-close-feed", callbacks, { callbacks.onFeedModeChanged(false) }, Modifier.fillMaxWidth(), glyph = BiliGlyph.BACK)
+        } else {
+            var query by remember(state.searchQuery) { mutableStateOf(state.searchQuery) }
+            val keyboard = LocalSoftwareKeyboardController.current
+            OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth(), singleLine = true,
+                placeholder = { Text("搜索视频 / BV 号", fontSize = 12.sp) }, shape = RoundedCornerShape(15.dp),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { keyboard?.hide(); callbacks.onSearch(query.trim()) }))
+            SpatialButton("搜索", "space-search", callbacks, { keyboard?.hide(); callbacks.onSearch(query.trim()) }, Modifier.fillMaxWidth(), glyph = BiliGlyph.SEARCH)
+            if (state.page == VrBiliPage.CATEGORIES) {
+                Text("全部分区", color = Ice, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+                VrBiliCategory.entries.chunked(2).forEach { pair ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        pair.forEach { category ->
+                            SpatialButton(category.label, "space-category-${category.name}", callbacks,
+                                { callbacks.onCategorySelected(category) }, Modifier.weight(1f), active = state.selectedCategory == category)
+                        }
+                    }
+                }
+            } else {
+                SpatialButton("观看历史", "space-history", callbacks, { callbacks.onOpenProfileSection(VrBiliProfileSection.HISTORY) }, Modifier.fillMaxWidth(), glyph = BiliGlyph.HISTORY)
+                SpatialButton("我的收藏", "space-collections", callbacks, { callbacks.onOpenProfileSection(VrBiliProfileSection.FAVORITES) }, Modifier.fillMaxWidth(), glyph = BiliGlyph.FAVORITE)
+                SpatialButton("稍后再看", "space-later", callbacks, { callbacks.onOpenProfileSection(VrBiliProfileSection.WATCH_LATER) }, Modifier.fillMaxWidth(), glyph = BiliGlyph.WATCH_LATER)
+                SpatialButton("本地视频", "space-local", callbacks, callbacks.onPickVideo, Modifier.fillMaxWidth(), glyph = BiliGlyph.PLAY)
+                SpatialButton("B 站账号 ↗", "space-login", callbacks, callbacks.onLogin, Modifier.fillMaxWidth(), glyph = BiliGlyph.PROFILE)
+            }
+            Spacer(Modifier.weight(1f))
+            Text("将视线停在按钮上，等进度圈完成即可点击。\n手柄 A 确认  ·  B 返回", color = VrTextMuted,
+                fontSize = 10.sp, lineHeight = 17.sp)
+        }
+    }
+}
+
+@Composable
+private fun SpatialSideWindow(state: VrBiliUiState, callbacks: VrBiliCallbacks, video: VrBiliVideo?) {
+    var showRecommendations by remember(video?.id) { mutableStateOf(video == null || video.id.startsWith("content://")) }
+    androidx.compose.runtime.LaunchedEffect(video?.id) {
+        if (video != null && state.feedMode && state.activeVideo == null && !video.id.startsWith("content://")) {
+            callbacks.onRetryComments(video)
+        }
+    }
+    Column(Modifier.fillMaxSize().padding(12.dp)) {
+        Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (video != null && !video.id.startsWith("content://")) SpatialButton("评论", "space-tab-comments", callbacks,
+                { showRecommendations = false; if (!state.commentsVisible) callbacks.onToggleComments() },
+                Modifier.weight(1f), active = !showRecommendations)
+            SpatialButton("接着看", "space-tab-recommend", callbacks, { showRecommendations = true }, Modifier.weight(1f), active = showRecommendations)
+        }
+        if (!showRecommendations && video != null) {
+            VrBiliCommentsPanel(video, state.comments, callbacks, Modifier.weight(1f).fillMaxWidth())
+        } else {
+            SpatialHeader("UP NEXT", "接着发现", Modifier.padding(horizontal = 4.dp))
+            val recommendations = (state.home as? VrBiliLoadState.Ready)?.value.orEmpty().filter { it.id != video?.id }
+            val list = if (video == null && state.page == VrBiliPage.HOME && state.searchQuery.isBlank() && recommendations.size > 6) recommendations.drop(6) else recommendations
+            var page by remember { mutableStateOf(0) }
+            val pages = ((list.size + 1) / 2).coerceAtLeast(1)
+            val current = page.coerceIn(0, pages - 1)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                list.drop(current * 2).take(2).forEach { item ->
+                    val open = { callbacks.onOpenVideo(item) }
+                    Column(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                        .vrClickTarget("space-upnext-${item.id}", callbacks, open).clickable(onClick = open)) {
+                        Box(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFF28364A))) {
+                            if (!item.coverUrl.isNullOrBlank()) AsyncImage(item.coverUrl, item.title, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                        }
+                        Text(item.title, fontSize = 12.sp, lineHeight = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            color = Color.White, modifier = Modifier.padding(top = 5.dp))
+                        Text(item.author, color = VrTextMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                if (list.isEmpty()) SpatialMessage("推荐尚未加载", "加载热门内容后显示", Modifier.fillMaxSize())
+            }
+            Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SpatialButton("上一组", "space-next-prev", callbacks, { page = (current - 1).coerceAtLeast(0) }, Modifier.weight(1f), enabled = current > 0)
+                SpatialButton("下一组", "space-next-next", callbacks, { page = (current + 1).coerceAtMost(pages - 1) }, Modifier.weight(1f), enabled = current < pages - 1)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpatialPlaybackControls(state: VrBiliUiState, callbacks: VrBiliCallbacks, video: VrBiliVideo?, cinema: Boolean) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.Center) {
+        if (video == null) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("选择视频，开启私人影院", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Text("视频居中  ·  详情在左  ·  评论在右", color = VrTextMuted, fontSize = 11.sp, modifier = Modifier.padding(top = 5.dp))
+                }
+                SpatialButton("本地选片", "space-pick-control", callbacks, callbacks.onPickVideo, glyph = BiliGlyph.PLAY, active = true)
+            }
+            return@Column
+        }
+        Box(Modifier.fillMaxWidth().height(3.dp).clip(CircleShape).background(Color.White.copy(alpha = .12f))) {
+            Box(Modifier.fillMaxWidth(state.progress.coerceIn(0f, 1f)).height(3.dp).background(BiliPink))
+        }
+        Spacer(Modifier.height(8.dp))
+        if (state.playerSettingsVisible) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
+                SpatialButton("返回", "space-settings-back", callbacks, callbacks.onMorePlayerActions, Modifier.weight(1f), glyph = BiliGlyph.BACK)
+                SpatialButton(state.projectionLabel, "space-projection", callbacks, callbacks.onCycleProjection, Modifier.weight(1f))
+                SpatialButton(state.stereoLabel, "space-stereo", callbacks, callbacks.onCycleStereo, Modifier.weight(1f))
+                SpatialButton(state.speedLabel, "space-speed", callbacks, callbacks.onChangeSpeed, Modifier.weight(1f))
+                SpatialButton(if (state.muted) "开声音" else "静音", "space-muted", callbacks, callbacks.onToggleMute, Modifier.weight(1f), active = state.muted)
+                if (!video.id.startsWith("content://")) SpatialButton(state.qualityLabel, "space-quality", callbacks, callbacks.onChangeQuality, Modifier.weight(1f))
+            }
+        } else {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
+                val feed = state.feedMode && state.activeVideo == null
+                SpatialButton(if (feed) "上一条" else "后退 5%", "space-seek-back", callbacks,
+                    { if (feed) callbacks.onFeedPrevious() else callbacks.onSeek((state.progress - .05f).coerceAtLeast(0f)) },
+                    Modifier.weight(1f), enabled = !feed || state.feedIndex > 0)
+                SpatialButton(if (state.isPlaying) "暂停" else "播放", "space-play", callbacks, callbacks.onPlayPause,
+                    Modifier.weight(1f), glyph = if (state.isPlaying) BiliGlyph.PAUSE else BiliGlyph.PLAY, active = true)
+                SpatialButton(if (feed) "下一条" else "快进 5%", "space-seek-forward", callbacks,
+                    { if (feed) callbacks.onFeedNext() else callbacks.onSeek((state.progress + .05f).coerceAtMost(1f)) }, Modifier.weight(1f))
+                SpatialButton(if (cinema) "退出影院" else "全屏影院", "space-cinema", callbacks, callbacks.onToggleCinema,
+                    Modifier.weight(1.2f), glyph = BiliGlyph.VR)
+                SpatialButton("设置", "space-settings", callbacks, callbacks.onMorePlayerActions, Modifier.weight(.8f), glyph = BiliGlyph.MORE)
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 5.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text(if (state.playerSettingsVisible) "投影  /  立体  /  倍速  /  声音  /  清晰度" else video.title,
+                color = VrTextMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            if (cinema) {
+                TextButton(onClick = callbacks.onRecenter, modifier = Modifier.height(30.dp).vrClickTarget("space-cinema-recenter", callbacks, callbacks.onRecenter),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp)) { Text("回正", fontSize = 10.sp, color = Ice) }
+                TextButton(onClick = callbacks.onToggleVr, modifier = Modifier.height(30.dp).vrClickTarget("space-cinema-vr-exit", callbacks, callbacks.onToggleVr),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp)) { Text("退出 VR", fontSize = 10.sp, color = VrTextMuted) }
+            } else Text("${(state.progress.coerceIn(0f, 1f) * 100).toInt()}%", color = VrTextMuted, fontSize = 10.sp)
+        }
+    }
+}
+
+@Composable
+private fun SpatialDock(state: VrBiliUiState, callbacks: VrBiliCallbacks) {
+    Row(Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+        SpatialButton("推荐", "space-nav-home", callbacks, { callbacks.onNavigate(VrBiliPage.HOME) }, Modifier.weight(1f), glyph = BiliGlyph.HOME, active = state.page == VrBiliPage.HOME && !state.feedMode)
+        SpatialButton("分类", "space-nav-category", callbacks, { callbacks.onNavigate(VrBiliPage.CATEGORIES) }, Modifier.weight(1f), glyph = BiliGlyph.CATEGORY, active = state.page == VrBiliPage.CATEGORIES)
+        SpatialButton("刷视频", "space-nav-feed", callbacks, {
+            if (state.activeVideo != null) callbacks.onBack()
+            callbacks.onFeedModeChanged(!state.feedMode || state.activeVideo != null)
+        }, Modifier.weight(1.1f), glyph = BiliGlyph.PLAY, active = state.feedMode)
+        SpatialButton("我的", "space-nav-profile", callbacks, { callbacks.onNavigate(VrBiliPage.PROFILE) }, Modifier.weight(1f), glyph = BiliGlyph.PROFILE, active = state.page == VrBiliPage.PROFILE)
+        Box(Modifier.height(24.dp).width(1.dp).background(Color.White.copy(alpha = .12f)))
+        SpatialButton("本地", "space-nav-local", callbacks, callbacks.onPickVideo, Modifier.weight(.9f))
+        SpatialButton("回正", "space-nav-recenter", callbacks, callbacks.onRecenter, Modifier.weight(.9f), glyph = BiliGlyph.RECENTER)
+        SpatialButton("退出 VR", "space-nav-vr-exit", callbacks, callbacks.onToggleVr, Modifier.weight(.9f))
+    }
+}
+
+@Composable
+private fun SpatialButton(
+    label: String,
+    id: String,
+    callbacks: VrBiliCallbacks,
+    action: () -> Unit,
+    modifier: Modifier = Modifier,
+    glyph: BiliGlyph? = null,
+    active: Boolean = false,
+    enabled: Boolean = true,
+) {
+    var focused by remember(id) { mutableStateOf(false) }
+    val shape = RoundedCornerShape(13.dp)
+    val tint = if (!enabled) Color(0xFF5D6980) else if (active) BiliPink else Color(0xFFDDE5F2)
+    Row(modifier.height(43.dp).clip(shape)
+        .background(if (focused) Ice.copy(alpha = .15f) else if (active) BiliPink.copy(alpha = .14f) else Color.White.copy(alpha = .035f))
+        .border(1.dp, if (focused) Ice else if (active) BiliPink.copy(alpha = .4f) else Color.White.copy(alpha = .06f), shape)
+        .onFocusChanged { focused = it.isFocused }
+        .then(if (enabled) Modifier.vrClickTarget(id, callbacks, action) else Modifier)
+        .clickable(enabled = enabled, onClick = action).padding(horizontal = 9.dp),
+        horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+        if (glyph != null) {
+            BiliIcon(glyph, Modifier.size(17.dp), tint = tint, contentDescription = label)
+            Spacer(Modifier.width(6.dp))
+        }
+        Text(label, color = tint, fontSize = 11.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun SpatialMessage(title: String, message: String, modifier: Modifier = Modifier) {
+    Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(14.dp)) {
+            Text(title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            Text(message, color = VrTextMuted, fontSize = 11.sp, lineHeight = 18.sp,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.padding(top = 8.dp))
         }
     }
 }
@@ -552,7 +974,7 @@ private fun VrBiliSearchPage(query: String, load: VrBiliLoadState<List<VrBiliVid
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun VrFeedPager(
+internal fun VrFeedPager(
     load: VrBiliLoadState<List<VrBiliVideo>>,
     state: VrBiliUiState,
     callbacks: VrBiliCallbacks,

@@ -6,10 +6,12 @@ import android.view.Surface
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,7 +46,7 @@ import kotlinx.coroutines.isActive
 
 /** One playback timeline survives surface changes, feed expansion and quality selection. */
 @androidx.annotation.OptIn(UnstableApi::class)
-internal class Movie(activity: Activity, private val vm: BilibiliViewModel) {
+internal class Movie(private val activity: Activity, private val vm: BilibiliViewModel) {
     private val context = activity.applicationContext
     private val player = ExoPlayer.Builder(activity).build()
     private var released = false
@@ -55,13 +57,10 @@ internal class Movie(activity: Activity, private val vm: BilibiliViewModel) {
     private var pending by mutableStateOf(false)
     private var errorText by mutableStateOf<String?>(null)
     private var flatView: PlayerView? = null
-    private val official = OfficialPlayer(vm)
-    private var useEmbed by mutableStateOf(false)
 
     var foreground = false
         set(value) {
             field = value
-            if (value) official.resume()
             if (value && resumePlayback && !released) {
                 resumePlayback = false
                 player.play()
@@ -90,8 +89,8 @@ internal class Movie(activity: Activity, private val vm: BilibiliViewModel) {
                 if (status in listOf(401, 403, 412, 429) && part.url.startsWith("https://")) {
                     resumePlayback = false
                     pending = false
-                    useEmbed = true
-                    vm.announce("直连被拒绝（HTTP " + status + "），切换至 B 站官方嵌入播放器")
+                    errorText = "B 站拒绝了视频直连（HTTP $status）"
+                    vm.setPlaybackProgress(0f, false)
                 } else if (error.errorCode in 2000..2999 && routes[index] < part.backupUrls.size) {
                     routes[index]++
                     prepare(index, player.currentPosition, player.playWhenReady)
@@ -133,7 +132,6 @@ internal class Movie(activity: Activity, private val vm: BilibiliViewModel) {
             if (released) return@LaunchedEffect
             val samePart = key == previous && sources.isNotEmpty()
             previous = key
-            useEmbed = session?.error != null && VideoIds.parse(session.video.id) != null
             sources = items
             routes = IntArray(items.size)
             errorText = session?.error
@@ -148,7 +146,7 @@ internal class Movie(activity: Activity, private val vm: BilibiliViewModel) {
             val offset = if (samePart) player.currentPosition else 0L
             prepare(index, offset, !samePart || player.playWhenReady || resumePlayback)
             while (isActive && !released) {
-                if (foreground && !useEmbed) {
+                if (foreground) {
                     val length = duration()
                     vm.setPlaybackProgress(if (length > 0) position().toFloat() / length else 0f, player.isPlaying)
                 }
@@ -171,7 +169,7 @@ internal class Movie(activity: Activity, private val vm: BilibiliViewModel) {
             "上下" -> 2f
             else -> 1f
         }
-        val valid = selected != null && selected.sources.isNotEmpty() && errorText == null && !useEmbed
+        val valid = selected != null && selected.sources.isNotEmpty() && errorText == null
         DisposableEffect(area, aspect, state.isVrMode, valid) {
             val box = area
             if (box != null && !box.isEmpty && state.isVrMode && valid && aspect > 0f) {
@@ -208,10 +206,28 @@ internal class Movie(activity: Activity, private val vm: BilibiliViewModel) {
                 )
             }
             val message = selected?.error ?: errorText
-            val bv = if (useEmbed && selected != null) VideoIds.parse(video.id) else null
+            val bv = VideoIds.parse(video.id)
             when {
-                bv != null -> official.Screen(bv, selected?.page?.page ?: 1, state)
-                message != null -> Text(message, Modifier.padding(12.dp), color = Color.White)
+                message != null -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(message, Modifier.padding(16.dp), color = Color.White)
+                    if (bv != null) {
+                        val id = "player-official-web"
+                        val open: () -> Unit = {
+                            runCatching { activity.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,
+                                android.net.Uri.parse("https://www.bilibili.com/video/$bv"))) }
+                                .onFailure { vm.announce("未找到浏览器或 B 站应用") }
+                        }
+                        var buttonBounds by remember { mutableStateOf<Rect?>(null) }
+                        val latestOpen by rememberUpdatedState(open)
+                        DisposableEffect(buttonBounds, id) {
+                            headset.target(id, buttonBounds) { latestOpen() }
+                            onDispose { headset.target(id, null, null) }
+                        }
+                        TextButton(onClick = open, modifier = Modifier.onGloballyPositioned { buttonBounds = it.boundsInWindow() }) {
+                            Text("在 B 站打开", color = Color(0xFFFF88AF))
+                        }
+                    }
+                }
                 !valid || pending -> CircularProgressIndicator(color = Color(0xFFFF77AA))
             }
             if (valid && state.danmakuEnabled && selected != null) {
@@ -276,13 +292,11 @@ internal class Movie(activity: Activity, private val vm: BilibiliViewModel) {
         else sources.sumOf { it.durationMilliseconds }
 
     fun seek(fraction: Float) {
-        if (useEmbed) return official.seek(fraction)
         val total = duration()
         if (total > 0 && fraction.isFinite()) seekTo((total * fraction.coerceIn(0f, 1f)).toLong())
     }
 
     fun skip(delta: Long) {
-        if (useEmbed) return official.skip(delta)
         if (sources.isEmpty()) return
         val target = (position() + delta).coerceAtLeast(0L)
         val total = duration()
@@ -301,7 +315,6 @@ internal class Movie(activity: Activity, private val vm: BilibiliViewModel) {
     }
 
     fun toggle() {
-        if (useEmbed) return official.toggle()
         if (released || !foreground || sources.isEmpty()) return
         if (player.playerError != null) {
             routes.fill(0)
@@ -313,7 +326,6 @@ internal class Movie(activity: Activity, private val vm: BilibiliViewModel) {
     }
 
     fun pause() {
-        official.pause()
         resumePlayback = resumePlayback || player.playWhenReady
         foreground = false
         player.pause()

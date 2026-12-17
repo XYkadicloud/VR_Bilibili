@@ -29,6 +29,12 @@ class BilibiliApi(
 ) {
     private val requestMutex = Mutex()
 
+    /** Uses only the user's own official WebView session and verifies the server's isLogin flag. */
+    suspend fun accountName(): String? = withContext(Dispatchers.IO) {
+        val data = getJson("/x/web-interface/nav", emptyMap()).optJSONObject("data")
+        if (data?.optBoolean("isLogin") == true) data.optString("uname").takeIf { it.isNotBlank() } else null
+    }
+
     suspend fun popular(page: Int = 1, pageSize: Int = 20): List<VideoCard> =
         withContext(Dispatchers.IO) {
             validatePage(page, pageSize)
@@ -271,6 +277,12 @@ class BilibiliApi(
             connectTimeout = connectTimeoutMillis
             readTimeout = readTimeoutMillis
             useCaches = false
+            // Normal authenticated requests. Never send the user's session outside Bilibili.
+            if (this.url.protocol == "https" && this.url.host == "api.bilibili.com") {
+                android.webkit.CookieManager.getInstance().getCookie(url)?.takeIf { it.isNotBlank() }
+                    ?.let { setRequestProperty("Cookie", it) }
+                instanceFollowRedirects = false
+            }
         }
         try {
             val status = connection.responseCode

@@ -30,6 +30,8 @@ internal class Headset(
     private val handler = Handler(Looper.getMainLooper())
     private var theater: Theater? = null
     private var videoRect: Rect? = null
+    private val spatialRects = linkedMapOf<String, Rect>()
+    private var cinema = false
     private val targets = linkedMapOf<String, Pair<Rect, () -> Unit>>()
     private val dwell = Dwell()
     private var aimX = -1f
@@ -44,6 +46,18 @@ internal class Headset(
     private val loc = IntArray(2)
 
     fun video(rect: Rect?) { videoRect = rect; dirty = true }
+
+    fun spatialPanel(id: String, rect: Rect?) {
+        if (rect == null) spatialRects.remove(id) else spatialRects[id] = rect
+        dirty = true
+    }
+
+    fun activateAim(): Boolean {
+        if (theater == null) return false
+        hit()?.value?.second?.invoke()
+        block()
+        return true
+    }
 
     fun target(id: String, rect: Rect?, action: (() -> Unit)?) {
         if (rect == null || action == null) targets.remove(id) else targets[id] = rect to action
@@ -107,7 +121,8 @@ internal class Headset(
             "上下" -> VideoStereoLayout.TOP_BOTTOM
             else -> VideoStereoLayout.MONO
         })
-        view.environment(if (state.environmentLabel == "影院") TheaterEnvironment.VIRTUAL_CINEMA else TheaterEnvironment.BLACK)
+        cinema = state.cinemaMode && (state.activeVideo != null || state.feedMode)
+        view.environment(if (cinema && state.environmentLabel == "影院") TheaterEnvironment.VIRTUAL_CINEMA else TheaterEnvironment.BLACK)
         if (state.activeVideo == null && !state.feedMode) video(null)
     }
 
@@ -152,9 +167,14 @@ internal class Headset(
         val sy = 900f / panel.height
         val region = android.graphics.Rect(x, y, x + panel.width, y + panel.height)
         val rect = videoRect?.let { RectF((it.left-x)*sx, (it.top-y)*sy, (it.right-x)*sx, (it.bottom-y)*sy) }
+        val windows = spatialRects.mapValues { (_, r) ->
+            RectF((r.left-x)*sx, (r.top-y)*sy, (r.right-x)*sx, (r.bottom-y)*sy)
+        }
+        val fullscreen = cinema
         fun publish() {
             if (theater !== view || !active) return
             view.videoRect(rect)
+            view.panels(windows, fullscreen)
             view.submit(bitmap, vm.uiState.value.panorama)
         }
         if (Build.VERSION.SDK_INT >= 26) {
@@ -206,6 +226,7 @@ internal class Headset(
         root.removeView(view)
         frame = null
         videoRect = null
+        spatialRects.clear()
         restore()
     }
 }

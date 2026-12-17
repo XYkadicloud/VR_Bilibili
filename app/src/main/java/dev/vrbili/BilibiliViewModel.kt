@@ -48,6 +48,7 @@ class BilibiliViewModel(application: Application) : AndroidViewModel(application
     private var feedPlaybackJob: Job? = null
     private var partJob: Job? = null
     private var commentsJob: Job? = null
+    private var accountJob: Job? = null
     private var homeRequestToken = 0L
     private var categoryRequestToken = 0L
     private var searchRequestToken = 0L
@@ -95,6 +96,7 @@ class BilibiliViewModel(application: Application) : AndroidViewModel(application
                 page = page,
                 feedMode = false,
                 activeVideo = null,
+                cinemaMode = false,
                 searchQuery = "", searchResults = VrBiliLoadState.Empty,
                 isPlaying = false,
             )
@@ -226,7 +228,7 @@ class BilibiliViewModel(application: Application) : AndroidViewModel(application
     /** Switches between the recommendation grid and the full-screen vertical swipe feed. */
     fun setFeedMode(enabled: Boolean) {
         val current = _uiState.value
-        _uiState.update { it.copy(page = VrBiliPage.HOME, feedMode = enabled) }
+        _uiState.update { it.copy(page = VrBiliPage.HOME, feedMode = enabled, cinemaMode = false, commentsVisible = true) }
         if (enabled) {
             startFeedPlayback(current.feedIndex)
         } else {
@@ -239,7 +241,11 @@ class BilibiliViewModel(application: Application) : AndroidViewModel(application
     fun selectFeedPage(index: Int) {
         val home = _uiState.value.home as? VrBiliLoadState.Ready ?: return
         if (index !in home.value.indices) return
-        _uiState.update { it.copy(feedIndex = index) }
+        commentsJob?.cancel()
+        commentsJob = null
+        commentPage = 0
+        commentsFinished = false
+        _uiState.update { it.copy(feedIndex = index, comments = VrBiliLoadState.Empty) }
         startFeedPlayback(index)
         if (index >= home.value.size - 4) loadNextHomePage()
     }
@@ -287,6 +293,11 @@ class BilibiliViewModel(application: Application) : AndroidViewModel(application
         if (cid > 0L) api.danmaku(cid) else emptyList()
 
     fun togglePlayerSettings() = _uiState.update { it.copy(playerSettingsVisible = !it.playerSettingsVisible) }
+
+    fun toggleCinema() = _uiState.update {
+        if (!it.isVrMode || (it.activeVideo == null && !it.feedMode)) it
+        else it.copy(cinemaMode = !it.cinemaMode, playerSettingsVisible = false)
+    }
 
     /** Both the swipe feed and full player can start from the list's CID without waiting for metadata. */
     private suspend fun resolveVideo(video: VrBiliVideo): PlaybackSession {
@@ -362,7 +373,7 @@ class BilibiliViewModel(application: Application) : AndroidViewModel(application
     fun closePlayer() {
         stopPlayerTasks()
         _playback.value = null
-        _uiState.update { it.copy(activeVideo = null, isPlaying = false, controlsVisible = true, playerSettingsVisible = false) }
+        _uiState.update { it.copy(activeVideo = null, cinemaMode = false, isPlaying = false, controlsVisible = true, playerSettingsVisible = false) }
         if (_uiState.value.feedMode) startFeedPlayback(_uiState.value.feedIndex)
     }
 
@@ -375,7 +386,11 @@ class BilibiliViewModel(application: Application) : AndroidViewModel(application
 
     fun toggleWatchLater(video: VrBiliVideo) = toggleLocalList(KEY_WATCH_LATER, video)
 
-    fun toggleComments(video: VrBiliVideo? = _uiState.value.activeVideo) {
+    private fun currentCommentVideo(): VrBiliVideo? = _uiState.value.activeVideo ?: if (_uiState.value.feedMode) {
+        (_uiState.value.home as? VrBiliLoadState.Ready)?.value?.getOrNull(_uiState.value.feedIndex)
+    } else null
+
+    fun toggleComments(video: VrBiliVideo? = currentCommentVideo()) {
         if (video == null || video.local()) return announce("本地文件没有 B 站评论。")
         val visible = !_uiState.value.commentsVisible
         _uiState.update { it.copy(commentsVisible = visible) }
@@ -385,13 +400,13 @@ class BilibiliViewModel(application: Application) : AndroidViewModel(application
     private fun PlaybackSession?.isBusy() = this?.isLoading == true
 
     fun loadComments(video: VrBiliVideo? = null) {
-        val active = _uiState.value.activeVideo ?: return
+        val active = currentCommentVideo() ?: return
         if (video != null && video.id != active.id) return
         requestComments(active, 1)
     }
 
     fun loadMoreComments() {
-        val video = _uiState.value.activeVideo ?: return
+        val video = currentCommentVideo() ?: return
         if (commentsFinished) return announce("已经看到最后一条评论。")
         requestComments(video, commentPage + 1)
     }
@@ -406,7 +421,7 @@ class BilibiliViewModel(application: Application) : AndroidViewModel(application
         commentsJob = viewModelScope.launch {
             try {
                 val more = api.comments(video.aid, page).map { it.toVrBiliComment() }
-                if (_uiState.value.activeVideo?.id != video.id) return@launch
+                if (currentCommentVideo()?.id != video.id) return@launch
                 commentPage = page
                 commentsFinished = more.size < COMMENTS_PAGE_SIZE
                 _uiState.update { state ->
@@ -419,7 +434,7 @@ class BilibiliViewModel(application: Application) : AndroidViewModel(application
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                if (_uiState.value.activeVideo?.id != video.id) return@launch
+                if (currentCommentVideo()?.id != video.id) return@launch
                 if (page == 1) _uiState.update { it.copy(comments = VrBiliLoadState.Failed(error.toUiMessage())) }
                 else announce(error.toUiMessage())
             }
@@ -511,11 +526,28 @@ class BilibiliViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun setVrEnabled(enabled: Boolean) {
-        _uiState.update { it.copy(isVrMode = enabled) }
+        _uiState.update { it.copy(isVrMode = enabled, cinemaMode = false) }
     }
 
     fun announce(message: String?) {
         _notice.value = message
+    }
+
+    fun refreshAccount() {
+        if (accountJob?.isActive == true) return
+        val session = android.webkit.CookieManager.getInstance().getCookie("https://www.bilibili.com").orEmpty()
+        if (!session.contains("SESSDATA=")) {
+            _uiState.update { it.copy(profileName = null) }
+            return
+        }
+        accountJob = viewModelScope.launch {
+            try {
+                val name = api.accountName()
+                _uiState.update { it.copy(profileName = name) }
+            } catch (_: Exception) {
+                _uiState.update { it.copy(profileName = null) }
+            }
+        }
     }
 
     /** Adapts this state owner to the Compose UI contract; platform player actions stay in Activity. */
@@ -550,8 +582,10 @@ class BilibiliViewModel(application: Application) : AndroidViewModel(application
         onRecenter = actions.recenter,
         onDwellClick = actions.dwellClick,
         onTargetBoundsChanged = actions.targetBoundsChanged,
+        onSpatialPanelBoundsChanged = actions.spatialPanelBoundsChanged,
+        onToggleCinema = ::toggleCinema,
         onVideoSurfaceBoundsChanged = actions.videoSurfaceBoundsChanged,
-        onLogin = { actions.openWeb("https://m.bilibili.com/space") },
+        onLogin = actions.login,
         onWatchLater = ::toggleWatchLater,
         onChangeQuality = ::cycleQuality,
         onToggleDanmaku = ::cycleDanmaku,
@@ -661,7 +695,6 @@ class BilibiliViewModel(application: Application) : AndroidViewModel(application
     private fun refreshLocalProfile() {
         _uiState.update {
             it.copy(
-                profileName = null,
                 history = VrBiliLoadState.Ready(readVideoList(KEY_HISTORY)),
                 favorites = VrBiliLoadState.Ready(readVideoList(KEY_FAVORITES)),
                 watchLater = VrBiliLoadState.Ready(readVideoList(KEY_WATCH_LATER)),
@@ -805,6 +838,8 @@ class BilibiliViewModel(application: Application) : AndroidViewModel(application
         val dwellClick: (Float, Float) -> Unit = { _, _ -> },
         val targetBoundsChanged: (String, androidx.compose.ui.geometry.Rect?, (() -> Unit)?) -> Unit = { _, _, _ -> },
         val videoSurfaceBoundsChanged: (androidx.compose.ui.geometry.Rect?) -> Unit = {},
+        val spatialPanelBoundsChanged: (String, androidx.compose.ui.geometry.Rect?) -> Unit = { _, _ -> },
+        val login: () -> Unit = {},
     )
 
     private fun VideoComment.toVrBiliComment(): dev.vrbili.ui.VrBiliComment =

@@ -55,6 +55,8 @@ class MainActivity : ComponentActivity() {
             morePlayerActions = vm::togglePlayerSettings, toggleVr = headset::toggle,
             recenter = headset::recenter, openWeb = ::openWeb,
             targetBoundsChanged = headset::target,
+            spatialPanelBoundsChanged = headset::spatialPanel,
+            login = { headset.close(); startActivity(Intent(this, LoginActivity::class.java)) },
             openExternal = { video -> webUrl(video)?.let(::openWeb) },
             pickVideo = { picker.launch(arrayOf("video/*")) },
             share = { video ->
@@ -80,7 +82,7 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(notice) {
                 if (notice != null) { delay(3800); vm.announce(null) }
             }
-            LaunchedEffect(state.page, state.activeVideo?.id, state.feedMode, state.isVrMode) {
+            LaunchedEffect(state.page, state.activeVideo?.id, state.feedMode, state.isVrMode, state.cinemaMode, state.playerSettingsVisible) {
                 buttons.changeOwner()
                 headset.block()
             }
@@ -90,8 +92,13 @@ class MainActivity : ComponentActivity() {
             CompositionLocalProvider(LocalDensity provides density) {
                 MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFFFF77AA))) {
                     Box(Modifier.fillMaxSize()) {
-                        VrBiliApp(state, callbacks) { video, modifier ->
+                        val surface: @Composable (VrBiliVideo, Modifier) -> Unit = { video, modifier ->
                             movie.Screen(video, modifier, selected, state, headset)
+                        }
+                        when {
+                            state.isVrMode -> VrBiliApp(state, callbacks, videoSurface = surface)
+                            state.activeVideo != null || state.feedMode -> PhonePlayer(state, callbacks, surface)
+                            else -> PhoneBrowse(state, callbacks)
                         }
                         notice?.let { message ->
                             Surface(Modifier.align(Alignment.BottomCenter).padding(14.dp, 76.dp),
@@ -123,6 +130,7 @@ class MainActivity : ComponentActivity() {
         val s = vm.uiState.value
         when {
             s.playerSettingsVisible && s.activeVideo != null -> vm.togglePlayerSettings()
+            s.cinemaMode -> vm.toggleCinema()
             s.isVrMode -> headset.toggle()
             s.activeVideo != null -> vm.closePlayer()
             s.feedMode -> vm.setFeedMode(false)
@@ -154,9 +162,17 @@ class MainActivity : ComponentActivity() {
         }
         val feed = s.feedMode && s.activeVideo == null
         val command: () -> Unit = when (key) {
-            KeyEvent.KEYCODE_BUTTON_A -> return super.dispatchKeyEvent(KeyEvent(event.action, KeyEvent.KEYCODE_DPAD_CENTER))
+            KeyEvent.KEYCODE_BUTTON_A -> {
+                if (s.isVrMode) { if (down && event.repeatCount == 0) headset.activateAim(); return true }
+                return super.dispatchKeyEvent(KeyEvent(event.action, KeyEvent.KEYCODE_DPAD_CENTER))
+            }
+            KeyEvent.KEYCODE_DPAD_CENTER -> {
+                if (s.isVrMode) { if (down && event.repeatCount == 0) headset.activateAim(); return true }
+                return super.dispatchKeyEvent(event)
+            }
             KeyEvent.KEYCODE_BUTTON_B -> ::back
-            KeyEvent.KEYCODE_BUTTON_X -> { { s.activeVideo?.let { vm.toggleComments(it) } } }
+            KeyEvent.KEYCODE_BUTTON_X -> { { if (s.activeVideo != null || feed) vm.toggleComments() } }
+            KeyEvent.KEYCODE_BUTTON_R2 -> { { if (s.isVrMode) vm.toggleCinema() else headset.toggle() } }
             KeyEvent.KEYCODE_BUTTON_Y -> { { if (s.activeVideo != null) vm.togglePlayerSettings() else headset.toggle() } }
             KeyEvent.KEYCODE_BUTTON_SELECT -> headset::recenter
             KeyEvent.KEYCODE_BUTTON_START, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> movie::toggle
@@ -170,7 +186,7 @@ class MainActivity : ComponentActivity() {
         return true
     }
 
-    override fun onResume() { super.onResume(); movie.foreground = true; headset.resume() }
+    override fun onResume() { super.onResume(); movie.foreground = true; headset.resume(); vm.refreshAccount() }
     override fun onPause() { movie.pause(); headset.pause(); stick.reset(); super.onPause() }
     override fun onDestroy() { headset.close(); movie.release(); super.onDestroy() }
 }

@@ -1,0 +1,24 @@
+Cinema Hall
+Author: Sergej Majboroda
+Publisher: Poly Haven
+Asset page: https://polyhaven.com/a/cinema_hall
+Source image: https://dl.polyhaven.org/file/ph-assets/HDRIs/extra/Tonemapped%20JPG/cinema_hall.jpg
+Metadata: https://api.polyhaven.com/info/cinema_hall
+Files: https://api.polyhaven.com/files/cinema_hall
+License: CC0 1.0 Universal (public domain dedication)
+License terms: https://creativecommons.org/publicdomain/zero/1.0/
+Publisher license statement: https://polyhaven.com/license
+Retrieved: 2026-12-17
+Original file MD5 (verified against the official file metadata): b283343acd9401be1b1e0696a3e81d4d
+
+Modifications for VR Bilibili:
+- Resized the 8192x4096 tone-mapped equirectangular JPEG to 2048x1024.
+- Rotated the panorama horizontally by -91.7578125 degrees so the cinema screen faces forward at UV (0.5, 0.5).
+- Reduced exposure and adjusted saturation/color balance for a dark viewing environment.
+- Painted the photographed movie image on the physical screen dark to avoid competing with live video.
+- Encoded as an opaque, lossy WebP, quality 88.
+No new runtime dependency is required. Attribution is retained voluntarily under CC0.
+
+Projection: full 360-degree equirectangular, top of image is zenith.
+Recommended rendering: inside a sphere centered on the viewer, source UV (0.5,0.5) faces straight forward.
+Do not render the old procedural room over this image.

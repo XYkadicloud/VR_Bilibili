@@ -3,6 +3,7 @@ package dev.vrbili.vr
 import android.app.Activity
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -33,8 +34,8 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * UI and video are independent textures. The UI stays on a forward-facing panel while the
- * video can occupy a flat screen, hemisphere or full sphere.
+ * UI and video are independent textures. Each UI crop occupies its own world-space window.
+ * Video can occupy the main window, hemisphere or full sphere.
  *
  * The copied UI frames are double-buffered. [submit] returns only after the input bitmap has
  * been copied, and the GL thread holds the same lock while uploading a frame.
@@ -57,6 +58,8 @@ class Theater(
     @Volatile private var requestedVideoRect: RectF? = null
     @Volatile private var requestedVideoMode = RenderVideoMode()
     @Volatile private var requestedEnvironment = TheaterEnvironment.VIRTUAL_CINEMA
+    private data class PanelScene(val panels: List<SpatialPanel>, val cinema: Boolean)
+    @Volatile private var requestedScene = PanelScene(emptyList(), false)
     private var requestedBackgroundKeying = false // Protected by uiLock along with frontBitmap.
     @Volatile private var started = false
     @Volatile private var disposed = false
@@ -149,6 +152,13 @@ class Theater(
         requestedVideoRect = rect?.let { RectF(it) }
     }
 
+    /** Each UI crop becomes a separate world-space window, including its gaze hit surface. */
+    fun panels(rects: Map<String, RectF>, cinema: Boolean) {
+        requestedScene = PanelScene(SpatialPanel.layout(rects.mapValues { (_, r) ->
+            PanelSource(r.left, r.top, r.right, r.bottom)
+        }, cinema), cinema)
+    }
+
     /** Select flat cinema, 180-degree panorama, or 360-degree panorama projection. */
     fun videoProjection(projection: VideoProjection) {
         requestedVideoMode = requestedVideoMode.copy(projection = projection)
@@ -228,6 +238,9 @@ class Theater(
         private var uiProgram = 0
         private var videoProgram = 0
         private var colorProgram = 0
+        private var backdropProgram = 0
+        private var backdropTexture = 0
+        private var hasBackdropImage = false
         private var surfaceTexture: SurfaceTexture? = null
         private var surface: Surface? = null
         private val frameAvailable = AtomicBoolean(false)
@@ -247,19 +260,15 @@ class Theater(
         private val reticleVertices = floatBuffer((RETICLE_SEGMENTS + 1) * 3)
         private val panorama180 by lazy(LazyThreadSafetyMode.NONE) { buildPanoramaMesh(180f) }
         private val panorama360 by lazy(LazyThreadSafetyMode.NONE) { buildPanoramaMesh(360f) }
-        private val roomWall by lazy(LazyThreadSafetyMode.NONE) { buildRoomWall() }
-        private val roomFloor by lazy(LazyThreadSafetyMode.NONE) { buildRoomCap(y = ROOM_FLOOR_Y) }
-        private val roomCeiling by lazy(LazyThreadSafetyMode.NONE) { buildRoomCap(y = ROOM_CEILING_Y) }
-        private val roomSeats by lazy(LazyThreadSafetyMode.NONE) { buildCinemaSeats() }
-        private val roomLights by lazy(LazyThreadSafetyMode.NONE) {
-            listOf(buildWallRibbon(-0.57f, -0.54f), buildWallRibbon(0.54f, 0.57f))
-        }
         private val aimThrottle = AtomicBoolean(false)
         private val framePose = VrFramePose()
         private var frameVideoMode = RenderVideoMode()
         private var frameEnvironment = TheaterEnvironment.VIRTUAL_CINEMA
         private var frameVideoRect: RectF? = null
         private var frameBackgroundKeying = false
+        private var framePanels = emptyList<SpatialPanel>()
+        private var frameCinema = false
+        private var frameHit: PanelHit? = null
         @Volatile private var released = false
         private var uiUploaded = false
         private var hasVideoFrame = false
@@ -277,6 +286,15 @@ class Theater(
             Matrix.setIdentityM(uvIdentity, 0)
             uiProgram = VrGlProgram.createProgram(VERTEX_SHADER, TEXTURE_SHADER)
             colorProgram = VrGlProgram.createProgram(VERTEX_SHADER, COLOR_SHADER)
+            backdropProgram = VrGlProgram.createProgram(VERTEX_SHADER, BACKDROP_SHADER)
+            backdropTexture = makeTexture(GLES20.GL_TEXTURE_2D)
+            val image = runCatching {
+                host.assets.open("scenes/cinema.webp").use { BitmapFactory.decodeStream(it) }
+            }.onFailure { Log.w(TAG, "Cinema backdrop not available", it) }.getOrNull()
+            hasBackdropImage = image != null
+            val upload = image ?: Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, upload, 0)
+            upload.recycle()
             videoProgram = runCatching { VrGlProgram.createProgram(VERTEX_SHADER, OES_SHADER) }
                 .onFailure { Log.e(TAG, "External texture shader unavailable", it) }
                 .getOrDefault(0)
@@ -292,6 +310,9 @@ class Theater(
             frameVideoMode = view.requestedVideoMode
             frameEnvironment = view.requestedEnvironment
             frameVideoRect = view.requestedVideoRect
+            val scene = view.requestedScene
+            framePanels = scene.panels
+            frameCinema = scene.cinema
             videoFrameUpdate()
             uploadUiIfNeeded()
             headTransform.getQuaternion(currentQuaternion, 0)
@@ -306,11 +327,15 @@ class Theater(
                 Matrix.setIdentityM(inverseView, 0)
             }
             Matrix.multiplyMV(ray, 0, inverseView, 0, FORWARD, 0)
-            val dz = ray[2]
             val aimX: Float
             val aimY: Float
-            if (dz < -0.03f) {
-                val distance = SCREEN_DISTANCE / -dz
+            frameHit = SpatialPanel.nearest(framePanels, ray[0], ray[1], ray[2])
+            val hit = frameHit
+            if (framePanels.isNotEmpty()) {
+                aimX = hit?.pixelX ?: -UI_WIDTH.toFloat()
+                aimY = hit?.pixelY ?: -UI_HEIGHT.toFloat()
+            } else if (ray[2] < -0.03f) {
+                val distance = SCREEN_DISTANCE / -ray[2]
                 val worldX = ray[0] * distance
                 val worldY = ray[1] * distance
                 aimX = ((worldX / SCREEN_WIDTH) + 0.5f) * UI_WIDTH
@@ -335,18 +360,14 @@ class Theater(
             val projectionMatrix = eye.getPerspective(NEAR, FAR)
             Matrix.multiplyMM(mvp, 0, projectionMatrix, 0, eye.getEyeView(), 0)
 
-            if (frameVideoMode.projection == VideoProjection.CINEMA &&
-                frameEnvironment == TheaterEnvironment.VIRTUAL_CINEMA
-            ) {
-                drawVirtualCinema()
-            }
+            drawBackdrop(eye, projectionMatrix)
 
             val projection = frameVideoMode.projection
             val rect = frameVideoRect
             if (rect != null && hasVideoFrame && videoProgram != 0) {
                 when (projection) {
                     VideoProjection.CINEMA -> {
-                        setRectVertices(rect)
+                        setRectVertices(rect, framePanels.firstOrNull { it.source.contains(rect.centerX(), rect.centerY()) })
                         drawVideo(eye, positions, texCoords, 4, GLES20.GL_TRIANGLE_STRIP)
                     }
                     VideoProjection.PANORAMA_180, VideoProjection.PANORAMA_360 -> {
@@ -363,11 +384,13 @@ class Theater(
                 }
             }
 
-            setRectVertices(RectF(0f, 0f, UI_WIDTH.toFloat(), UI_HEIGHT.toFloat()))
             // Canvas bitmaps carry premultiplied alpha. Keep translucent controls legible while
             // letting the room or panorama show through the rest of the panel.
             GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
-            draw(
+            val panels = framePanels
+            if (panels.isEmpty()) {
+                setRectVertices(RectF(0f, 0f, UI_WIDTH.toFloat(), UI_HEIGHT.toFloat()))
+                draw(
                 program = uiProgram,
                 target = GLES20.GL_TEXTURE_2D,
                 texture = uiTexture,
@@ -379,7 +402,15 @@ class Theater(
                 primitive = GLES20.GL_TRIANGLE_STRIP,
                 keyUiBackground = frameBackgroundKeying && projection != VideoProjection.CINEMA,
                 skipUiVideoRect = rect,
-            )
+                )
+            } else for (panel in panels) {
+                val source = panel.source
+                setRectVertices(RectF(source.left, source.top, source.right, source.bottom), panel, cropUv = true)
+                draw(uiProgram, GLES20.GL_TEXTURE_2D, uiTexture, mvp, uvIdentity, 4,
+                    positions, texCoords, GLES20.GL_TRIANGLE_STRIP,
+                    keyUiBackground = false, skipUiVideoRect = rect,
+                    windowRect = RectF(source.left, source.top, source.right, source.bottom))
+            }
             GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
             drawCursor(aimX = view.latestAimX, aimY = view.latestAimY, progress = view.requestedCursor, viewProjection = mvp)
         }
@@ -405,11 +436,15 @@ class Theater(
             if (uiProgram != 0) GLES20.glDeleteProgram(uiProgram)
             if (videoProgram != 0) GLES20.glDeleteProgram(videoProgram)
             if (colorProgram != 0) GLES20.glDeleteProgram(colorProgram)
+            if (backdropProgram != 0) GLES20.glDeleteProgram(backdropProgram)
+            if (backdropTexture != 0) GLES20.glDeleteTextures(1, intArrayOf(backdropTexture), 0)
             uiTexture = 0
             videoTexture = 0
             uiProgram = 0
             videoProgram = 0
             colorProgram = 0
+            backdropProgram = 0
+            backdropTexture = 0
         }
 
         private fun releaseVideoOutput(notifyPlayer: Boolean, deleteTexture: Boolean) {
@@ -507,25 +542,19 @@ class Theater(
             )
         }
 
-        private fun drawVirtualCinema() {
-            drawSolid(roomWall.positions, roomWall.vertexCount, ROOM_WALL_COLOR)
-            drawSolid(roomFloor.positions, roomFloor.vertexCount, ROOM_FLOOR_COLOR)
-            drawSolid(roomCeiling.positions, roomCeiling.vertexCount, ROOM_CEILING_COLOR)
-            for (light in roomLights) drawSolid(light.positions, light.vertexCount, ROOM_LIGHT_COLOR)
-            drawSolid(roomSeats.positions, roomSeats.vertexCount, ROOM_SEAT_COLOR)
-        }
-
-        private fun drawSolid(vertexBuffer: FloatBuffer, vertexCount: Int, color: FloatArray) {
-            GLES20.glUseProgram(colorProgram)
-            val positionLocation = GLES20.glGetAttribLocation(colorProgram, "aPosition")
-            val matrixLocation = GLES20.glGetUniformLocation(colorProgram, "uMvp")
-            val colorLocation = GLES20.glGetUniformLocation(colorProgram, "uColor")
-            GLES20.glUniformMatrix4fv(matrixLocation, 1, false, mvp, 0)
-            GLES20.glUniform4fv(colorLocation, 1, color, 0)
-            GLES20.glEnableVertexAttribArray(positionLocation)
-            GLES20.glVertexAttribPointer(positionLocation, 3, GLES20.GL_FLOAT, false, 0, vertexBuffer)
-            GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, vertexCount)
-            GLES20.glDisableVertexAttribArray(positionLocation)
+        private fun drawBackdrop(eye: CardboardView.Eye, projection: FloatArray) {
+            eye.eyeView.copyInto(panoramaView)
+            panoramaView[12] = 0f
+            panoramaView[13] = 0f
+            panoramaView[14] = 0f
+            Matrix.multiplyMM(panoramaMvp, 0, projection, 0, panoramaView, 0)
+            GLES20.glUseProgram(backdropProgram)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(backdropProgram, "uHasImage"),
+                if (frameCinema && hasBackdropImage && frameVideoMode.projection == VideoProjection.CINEMA &&
+                    frameEnvironment == TheaterEnvironment.VIRTUAL_CINEMA) 1f else 0f)
+            val mesh = panorama360
+            draw(backdropProgram, GLES20.GL_TEXTURE_2D, backdropTexture, panoramaMvp, uvIdentity,
+                mesh.vertexCount, mesh.positions, mesh.texCoords, GLES20.GL_TRIANGLE_STRIP)
         }
 
         private fun uploadUiIfNeeded() {
@@ -554,7 +583,19 @@ class Theater(
             return id[0]
         }
 
-        private fun setRectVertices(rect: RectF) {
+        private fun setRectVertices(rect: RectF, panel: SpatialPanel? = null, cropUv: Boolean = false) {
+            if (panel != null) {
+                positions.clear()
+                for ((x, y) in arrayOf(rect.left to rect.bottom, rect.right to rect.bottom,
+                    rect.left to rect.top, rect.right to rect.top)) positions.put(panel.point(x, y))
+                positions.position(0)
+                texCoords.clear()
+                if (cropUv) texCoords.put(floatArrayOf(rect.left / UI_WIDTH, rect.bottom / UI_HEIGHT,
+                    rect.right / UI_WIDTH, rect.bottom / UI_HEIGHT, rect.left / UI_WIDTH, rect.top / UI_HEIGHT,
+                    rect.right / UI_WIDTH, rect.top / UI_HEIGHT)) else texCoords.put(BASE_UV)
+                texCoords.position(0)
+                return
+            }
             val left = (rect.left / UI_WIDTH - 0.5f) * SCREEN_WIDTH
             val right = (rect.right / UI_WIDTH - 0.5f) * SCREEN_WIDTH
             val top = (0.5f - rect.top / UI_HEIGHT) * SCREEN_HEIGHT
@@ -578,6 +619,7 @@ class Theater(
             primitive: Int,
             keyUiBackground: Boolean = false,
             skipUiVideoRect: RectF? = null,
+            windowRect: RectF? = null,
         ) {
             GLES20.glUseProgram(program)
             val positionLocation = GLES20.glGetAttribLocation(program, "aPosition")
@@ -601,6 +643,10 @@ class Theater(
                 val right = rect?.right?.div(UI_WIDTH)?.coerceIn(0f, 1f) ?: 0f
                 val bottom = rect?.bottom?.div(UI_HEIGHT)?.coerceIn(0f, 1f) ?: 0f
                 GLES20.glUniform4f(GLES20.glGetUniformLocation(program, "uVideoRect"), left, top, right, bottom)
+                GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uClipWindow"), if (windowRect != null) 1f else 0f)
+                GLES20.glUniform4f(GLES20.glGetUniformLocation(program, "uWindowRect"),
+                    (windowRect?.left ?: 0f) / UI_WIDTH, (windowRect?.top ?: 0f) / UI_HEIGHT,
+                    (windowRect?.right ?: 0f) / UI_WIDTH, (windowRect?.bottom ?: 0f) / UI_HEIGHT)
             }
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
             GLES20.glBindTexture(target, texture)
@@ -618,9 +664,18 @@ class Theater(
             if (progress < 0f || !aimX.isFinite() || !aimY.isFinite() ||
                 aimX < -UI_WIDTH || aimX > UI_WIDTH * 2f || aimY < -UI_HEIGHT || aimY > UI_HEIGHT * 2f
             ) return
-            val x = (aimX / UI_WIDTH - 0.5f) * SCREEN_WIDTH
-            val y = (0.5f - aimY / UI_HEIGHT) * SCREEN_HEIGHT
-            val z = -SCREEN_DISTANCE + 0.008f
+            val hit = frameHit
+            if (framePanels.isNotEmpty() && hit == null) return
+            val center = hit?.panel?.point(hit.pixelX, hit.pixelY, .012f) ?: floatArrayOf(
+                (aimX / UI_WIDTH - .5f) * SCREEN_WIDTH,
+                (.5f - aimY / UI_HEIGHT) * SCREEN_HEIGHT, -SCREEN_DISTANCE + .008f)
+            val axisX = hit?.panel?.axisX ?: 1f
+            val axisZ = hit?.panel?.axisZ ?: 0f
+            fun append(localX: Float, localY: Float) {
+                reticleVertices.put(center[0] + localX * axisX)
+                reticleVertices.put(center[1] + localY)
+                reticleVertices.put(center[2] + localX * axisZ)
+            }
             GLES20.glUseProgram(colorProgram)
             val positionLocation = GLES20.glGetAttribLocation(colorProgram, "aPosition")
             val matrixLocation = GLES20.glGetUniformLocation(colorProgram, "uMvp")
@@ -631,7 +686,8 @@ class Theater(
             if (progress == 0f) {
                 val size = 0.009f
                 reticleVertices.clear()
-                reticleVertices.put(floatArrayOf(x - size, y, z, x + size, y, z, x, y - size, z, x, y + size, z)).position(0)
+                append(-size, 0f); append(size, 0f); append(0f, -size); append(0f, size)
+                reticleVertices.position(0)
                 GLES20.glUniform4f(colorLocation, 1f, 1f, 1f, 0.95f)
                 GLES20.glDrawArrays(GLES20.GL_LINES, 0, 4)
             } else {
@@ -639,9 +695,7 @@ class Theater(
                 reticleVertices.clear()
                 for (i in 0..RETICLE_SEGMENTS) {
                     val angle = (i.toFloat() / RETICLE_SEGMENTS) * (2f * PI.toFloat())
-                    reticleVertices.put(x + cos(angle) * radius)
-                    reticleVertices.put(y + sin(angle) * radius)
-                    reticleVertices.put(z)
+                    append(cos(angle) * radius, sin(angle) * radius)
                 }
                 reticleVertices.position(0)
                 GLES20.glUniform4f(colorLocation, 0.75f, 0.77f, 0.82f, 0.72f)
@@ -663,9 +717,6 @@ class Theater(
         private const val SCREEN_WIDTH = 2.56f
         private const val SCREEN_HEIGHT = 1.6f
         private const val SCREEN_DISTANCE = 2.4f
-        private const val ROOM_RADIUS = 14f
-        private const val ROOM_FLOOR_Y = -2.4f
-        private const val ROOM_CEILING_Y = 5.2f
         private const val VIDEO_BUFFER_WIDTH = 1440
         private const val VIDEO_BUFFER_HEIGHT = 900
         private const val NEAR = 0.05f
@@ -673,11 +724,6 @@ class Theater(
         private const val RETICLE_SEGMENTS = 48
         private val FORWARD = floatArrayOf(0f, 0f, -1f, 0f)
         private val BASE_UV = floatArrayOf(0f, 1f, 1f, 1f, 0f, 0f, 1f, 0f)
-        private val ROOM_WALL_COLOR = floatArrayOf(0.065f, 0.074f, 0.105f, 1f)
-        private val ROOM_FLOOR_COLOR = floatArrayOf(0.028f, 0.032f, 0.045f, 1f)
-        private val ROOM_CEILING_COLOR = floatArrayOf(0.012f, 0.015f, 0.022f, 1f)
-        private val ROOM_LIGHT_COLOR = floatArrayOf(0.34f, 0.12f, 0.11f, 0.9f)
-        private val ROOM_SEAT_COLOR = floatArrayOf(0.028f, 0.031f, 0.043f, 1f)
 
         private const val VERTEX_SHADER = """
             attribute vec4 aPosition;
@@ -696,6 +742,8 @@ class Theater(
             uniform float uKeyBackground;
             uniform float uSkipVideoRect;
             uniform vec4 uVideoRect;
+            uniform float uClipWindow;
+            uniform vec4 uWindowRect;
             varying vec2 vTexCoord;
             void main() {
               vec4 color = texture2D(uTexture, vTexCoord);
@@ -712,6 +760,15 @@ class Theater(
                 keep *= mix(0.48, 1.0, smoothstep(0.0, 0.02, length(color.rgb)));
                 color *= keep;
               }
+              if (uClipWindow > 0.5) {
+                vec2 pixels = vec2(1440.0, 900.0);
+                vec2 halfSize = (uWindowRect.zw - uWindowRect.xy) * pixels * 0.5;
+                vec2 center = (uWindowRect.xy + uWindowRect.zw) * pixels * 0.5;
+                float radius = min(22.0, min(halfSize.x, halfSize.y));
+                vec2 q = abs(vTexCoord * pixels - center) - halfSize + radius;
+                float distanceToEdge = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
+                color *= 1.0 - smoothstep(-1.0, 1.0, distanceToEdge);
+              }
               gl_FragColor = color;
             }
         """
@@ -725,6 +782,21 @@ class Theater(
             precision mediump float;
             uniform vec4 uColor;
             void main() { gl_FragColor = uColor; }
+        """
+
+        private const val BACKDROP_SHADER = """
+            precision mediump float;
+            uniform sampler2D uTexture;
+            uniform float uHasImage;
+            varying vec2 vTexCoord;
+            void main() {
+              float horizon = exp(-pow((vTexCoord.y - 0.54) * 6.0, 2.0));
+              float glow = exp(-pow((vTexCoord.x - 0.5) * 5.0, 2.0));
+              vec3 space = mix(vec3(0.016, 0.023, 0.047), vec3(0.038, 0.074, 0.12), horizon);
+              space += vec3(0.014, 0.022, 0.034) * horizon * glow;
+              vec3 room = texture2D(uTexture, vTexCoord).rgb * 0.48;
+              gl_FragColor = vec4(mix(space, room, uHasImage), 1.0);
+            }
         """
 
         private fun floatBuffer(size: Int): FloatBuffer =
@@ -773,117 +845,5 @@ class Theater(
             return Mesh(positions, texCoords, vertexCount)
         }
 
-        private fun buildRoomWall(): Mesh {
-            val segments = 192
-            val vertexCount = segments * 6
-            val positions = floatBuffer(vertexCount * 3)
-            val texCoords = floatBuffer(vertexCount * 2)
-            val start = -PI.toFloat()
-            val end = PI.toFloat()
-
-            fun append(angle: Float, y: Float) {
-                positions.put(sin(angle) * ROOM_RADIUS)
-                positions.put(y)
-                positions.put(-cos(angle) * ROOM_RADIUS)
-                texCoords.put((angle - start) / (end - start))
-                texCoords.put((y - ROOM_FLOOR_Y) / (ROOM_CEILING_Y - ROOM_FLOOR_Y))
-            }
-            for (i in 0 until segments) {
-                val a0 = start + (end - start) * i / segments
-                val a1 = start + (end - start) * (i + 1) / segments
-                append(a0, ROOM_FLOOR_Y); append(a1, ROOM_FLOOR_Y); append(a0, ROOM_CEILING_Y)
-                append(a1, ROOM_FLOOR_Y); append(a1, ROOM_CEILING_Y); append(a0, ROOM_CEILING_Y)
-            }
-            positions.position(0); texCoords.position(0)
-            return Mesh(positions, texCoords, vertexCount)
-        }
-
-        private fun buildRoomCap(y: Float): Mesh {
-            val segments = 192
-            val positions = floatBuffer(segments * 3 * 3)
-            val texCoords = floatBuffer(segments * 3 * 2)
-            val start = -PI.toFloat()
-            val end = PI.toFloat()
-            val centerRadius = 0f
-            val outerRadius = 16f
-            for (i in 0 until segments) {
-                val a0 = start + (end - start) * i / segments
-                val a1 = start + (end - start) * (i + 1) / segments
-                fun append(angle: Float, radius: Float) {
-                    positions.put(sin(angle) * radius)
-                    positions.put(y)
-                    positions.put(-cos(angle) * radius)
-                    texCoords.put((sin(angle) * radius / outerRadius + 1f) * 0.5f)
-                    texCoords.put((cos(angle) * radius / outerRadius + 1f) * 0.5f)
-                }
-                append(a0, centerRadius); append(a1, outerRadius); append(a0, outerRadius)
-            }
-            positions.position(0); texCoords.position(0)
-            return Mesh(positions, texCoords, segments * 3)
-        }
-
-        private fun buildWallRibbon(angleStart: Float, angleEnd: Float): Mesh {
-            val positions = floatBuffer(6 * 3)
-            val texCoords = floatBuffer(6 * 2)
-            val bottomY = ROOM_FLOOR_Y + 0.7f
-            val topY = ROOM_CEILING_Y - 1.1f
-            fun append(angle: Float, y: Float) {
-                positions.put(sin(angle) * (ROOM_RADIUS - 0.06f))
-                positions.put(y)
-                positions.put(-cos(angle) * (ROOM_RADIUS - 0.06f))
-                texCoords.put((angle - angleStart) / (angleEnd - angleStart))
-                texCoords.put((y - bottomY) / (topY - bottomY))
-            }
-            append(angleStart, bottomY); append(angleEnd, bottomY); append(angleStart, topY)
-            append(angleEnd, bottomY); append(angleEnd, topY); append(angleStart, topY)
-            positions.position(0); texCoords.position(0)
-            return Mesh(positions, texCoords, 6)
-        }
-
-        private fun buildCinemaSeats(): Mesh {
-            val seatCenters = mutableListOf<FloatArray>()
-            for (row in 0 until 5) {
-                val z = -2.8f - row * 1.05f
-                for (column in -5..5) {
-                    if (column == 0 && row < 3) continue
-                    seatCenters += floatArrayOf(column * 0.92f, ROOM_FLOOR_Y + 0.22f + row * 0.035f, z)
-                }
-            }
-            // 12 triangles per seat for the cushion, backrest, and two armrests.
-            val vertexCount = seatCenters.size * 36
-            val positions = floatBuffer(vertexCount * 3)
-            val texCoords = floatBuffer(vertexCount * 2)
-            fun triangle(a: FloatArray, b: FloatArray, c: FloatArray) {
-                for (point in arrayOf(a, b, c)) {
-                    positions.put(point[0]); positions.put(point[1]); positions.put(point[2])
-                    texCoords.put(0f); texCoords.put(0f)
-                }
-            }
-            fun quad(a: FloatArray, b: FloatArray, c: FloatArray, d: FloatArray) {
-                triangle(a, b, c); triangle(a, c, d)
-            }
-            for ((x, baseY, z) in seatCenters) {
-                val halfWidth = 0.31f
-                val cushionY = baseY + 0.24f
-                val backTop = baseY + 1.04f
-                val frontZ = z + 0.32f
-                val backZ = z - 0.24f
-                // Cushion top, backrest front, side arms and outer silhouette.
-                quad(floatArrayOf(x - halfWidth, cushionY, frontZ), floatArrayOf(x + halfWidth, cushionY, frontZ),
-                    floatArrayOf(x + halfWidth, cushionY, backZ), floatArrayOf(x - halfWidth, cushionY, backZ))
-                quad(floatArrayOf(x - halfWidth, cushionY, backZ), floatArrayOf(x + halfWidth, cushionY, backZ),
-                    floatArrayOf(x + halfWidth, backTop, backZ), floatArrayOf(x - halfWidth, backTop, backZ))
-                for (side in listOf(-1f, 1f)) {
-                    val armX = x + side * halfWidth
-                    val armOuter = armX + side * 0.12f
-                    quad(floatArrayOf(armX, cushionY, frontZ), floatArrayOf(armOuter, cushionY, frontZ),
-                        floatArrayOf(armOuter, baseY + 0.59f, backZ), floatArrayOf(armX, baseY + 0.59f, backZ))
-                    quad(floatArrayOf(armOuter, baseY + 0.59f, backZ), floatArrayOf(armOuter, baseY + 0.59f, frontZ),
-                        floatArrayOf(armOuter, cushionY, frontZ), floatArrayOf(armOuter, cushionY, backZ))
-                }
-            }
-            positions.position(0); texCoords.position(0)
-            return Mesh(positions, texCoords, vertexCount)
-        }
     }
 }

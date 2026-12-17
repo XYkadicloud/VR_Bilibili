@@ -14,15 +14,15 @@ android {
         applicationId = "dev.vrbili"
         minSdk = 24
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "0.3.0"
         ndk { abiFilters += targetAbi.get() }
     }
 
     buildTypes {
         debug {
-            applicationIdSuffix = ".preview"
-            resValue("string", "app_name", "VR哔哩 · 预览")
+            applicationIdSuffix = ".spatial"
+            resValue("string", "app_name", "VR哔哩 · 空间版")
         }
         release {
             resValue("string", "app_name", "VR哔哩")
