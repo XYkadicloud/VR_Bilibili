@@ -24,7 +24,7 @@ require(vrbiliAbi in setOf("arm64-v8a", "armeabi-v7a", "x86_64")) {
 
 android {
     namespace = "com.example.pilinara"
-    compileSdk = 37
+    compileSdk = 35
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
@@ -37,7 +37,7 @@ android {
         // ffmpeg_kit_flutter_new_min 要求 Android API 24+（自带预编译 .so，
         // 用来把下载到本地的 DASH 分离流无转码合并成一个 MP4）。
         minSdk = maxOf(flutter.minSdkVersion, 24)
-        targetSdk = 37
+        targetSdk = 35
         versionCode = flutter.versionCode
         versionName = flutter.versionName
 
