@@ -201,7 +201,11 @@ class VrVideoSequence {
     }
     if (target == null && forward && _canUseRelated) {
       final related = _registeredRelated ??
-          Get.put(RelatedController(autoQuery: false), tag: video.heroTag);
+          Get.put<RelatedController>(
+            RelatedController(autoQuery: false),
+            tag: video.heroTag,
+          );
+      if (related == null) return VrSequenceResult.failed;
       if (related.isLoading) return VrSequenceResult.loading;
       if (related.bvid != video.bvid ||
           related.loadingState.value is! Success) {
