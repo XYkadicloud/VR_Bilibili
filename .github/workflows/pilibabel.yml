@@ -1,0 +1,310 @@
+name: PiliBabel full client base
+
+# 手动触发，便于分别取用手机 ARM64 与 MuMu x86_64 的基线 APK。
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cardboard:
+    name: Cardboard AAR (${{ matrix.abi }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: [arm64-v8a, x86_64]
+    env:
+      OPENNOW_ABIS: ${{ matrix.abi }}
+      OPENNOW_COMMIT: 608d3803218e2a7dba6f6d691ea498e889d6381e
+    steps:
+      - name: Restore pinned Cardboard AAR
+        id: aar
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/cardboard-build/sdk/build/outputs/aar/sdk-debug.aar
+          key: cardboard-v2-${{ runner.os }}-${{ env.OPENNOW_COMMIT }}-${{ matrix.abi }}-agp8.9.2-ndk29-no-unity
+
+      - name: Set up JDK 17
+        if: steps.aar.outputs.cache-hit != 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        if: steps.aar.outputs.cache-hit != 'true'
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+
+      - name: Install SDK, NDK, and CMake
+        if: steps.aar.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager --install \
+            'platforms;android-35' \
+            'build-tools;35.0.0' \
+            'ndk;29.0.14206865' \
+            'cmake;3.31.6'
+
+      - name: Clone and pin OpenNOW-VR Cardboard sources
+        if: steps.aar.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth 1 https://github.com/XYkadicloud/OpenNOW-VR.git "$RUNNER_TEMP/opennow-vr"
+          git -C "$RUNNER_TEMP/opennow-vr" fetch --depth=1 origin "$OPENNOW_COMMIT"
+          git -C "$RUNNER_TEMP/opennow-vr" checkout --detach "$OPENNOW_COMMIT"
+          resolved="$(git -C "$RUNNER_TEMP/opennow-vr" rev-parse HEAD)"
+          if [[ "$resolved" != "$OPENNOW_COMMIT" ]]; then
+            echo "::error::OpenNOW-VR source pin mismatch: $resolved"
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/cardboard-build"
+          cp -a "$RUNNER_TEMP/opennow-vr/third_party/cardboard/." "$RUNNER_TEMP/cardboard-build/"
+          {
+            echo '### Cardboard source'
+            echo "OpenNOW-VR commit: \`$resolved\`"
+            echo 'Copied only the vendored \`third_party/cardboard\` tree into the runner temp directory.'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Apply traceable Gradle compatibility pins
+        if: steps.aar.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/cardboard-build"
+          python3 - <<'PY'
+          from pathlib import Path
+
+          root = Path.cwd()
+          build_file = root / "build.gradle"
+          wrapper_file = root / "gradle/wrapper/gradle-wrapper.properties"
+          sdk_build_file = root / "sdk/build.gradle"
+          build_text = build_file.read_text()
+          wrapper_text = wrapper_file.read_text()
+          sdk_build_text = sdk_build_file.read_text()
+          old_agp = "com.android.tools.build:gradle:9.2.0"
+          new_agp = "com.android.tools.build:gradle:8.9.2"
+          old_gradle = "gradle-9.8.0-bin.zip"
+          new_gradle = "gradle-8.11.1-bin.zip"
+          old_cmake_args = 'arguments "-DANDROID_STL=c++_static"'
+          new_cmake_args = 'arguments "-DANDROID_STL=c++_static", "-DCARDBOARDSDK_UNITY_PLUGIN=OFF"'
+          if build_text.count(old_agp) != 1:
+              raise SystemExit(f"Expected exactly one {old_agp!r} pin in {build_file}")
+          if wrapper_text.count(old_gradle) != 1:
+              raise SystemExit(f"Expected exactly one {old_gradle!r} pin in {wrapper_file}")
+          if sdk_build_text.count(old_cmake_args) != 1:
+              raise SystemExit(f"Expected exactly one CMake arguments declaration in {sdk_build_file}")
+          build_file.write_text(build_text.replace(old_agp, new_agp).replace(
+              "protobuf-gradle-plugin:0.10.0", "protobuf-gradle-plugin:0.9.4"))
+          wrapper_file.write_text(wrapper_text.replace(old_gradle, new_gradle))
+          sdk_build_file.write_text(sdk_build_text.replace(old_cmake_args, new_cmake_args).replace(
+              'path "CMakeLists.txt"', 'path "CMakeLists.txt"\n        version "3.31.6"'))
+          exports = root / "sdk/cardboard_api.lds"
+          unity_symbols = {"JNI_OnLoad;", "*Unity*;", "RenderAPI_Vulkan_OnPluginLoad;"}
+          exports.write_text("".join(line for line in exports.read_text().splitlines(True)
+                                     if line.strip() not in unity_symbols))
+          print("Pinned Cardboard Gradle, AGP, Protobuf, and CMake for the Android SDK build")
+          print("Disabled the separately licensed Unity plugin while retaining Android/JNI APIs")
+          PY
+
+      - name: Set up pinned Gradle
+        if: steps.aar.outputs.cache-hit != 'true'
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Build Cardboard SDK AAR
+        if: steps.aar.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/cardboard-build"
+          chmod +x ./gradlew
+          ./gradlew --no-daemon --stacktrace --warning-mode all :sdk:assembleDebug
+          test -f sdk/build/outputs/aar/sdk-debug.aar
+
+      - name: Verify cached or newly built AAR and native ABI
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/cardboard-build"
+          python3 - <<'PY'
+          import io
+          import os
+          import sys
+          import zipfile
+
+          path = "sdk/build/outputs/aar/sdk-debug.aar"
+          abi = os.environ["OPENNOW_ABIS"]
+          with zipfile.ZipFile(path) as aar:
+              if aar.testzip() is not None:
+                  sys.exit("::error::AAR contains a corrupt entry")
+              with zipfile.ZipFile(io.BytesIO(aar.read("classes.jar"))) as classes:
+                  if "com/google/cardboard/sdk/CardboardView.class" not in classes.namelist():
+                      sys.exit("::error::CardboardView missing from classes.jar")
+              native = sorted(name for name in aar.namelist()
+                              if name.startswith("jni/") and name.endswith(".so"))
+              for name in native:
+                  header = aar.read(name)[:20]
+                  if header[:6] != b"\x7fELF\x02\x01" or int.from_bytes(header[18:20], "little") != {"x86_64": 62, "arm64-v8a": 183}[abi]:
+                      sys.exit(f"::error::Expected a {abi} native library in {name}")
+          expected = {
+              f"jni/{abi}/libcardboard_sdk_jni.so",
+              f"jni/{abi}/libGfxPluginCardboard.so",
+          }
+          missing = sorted(expected - set(native))
+          unexpected = sorted(name for name in native
+                              if len(name.split("/")) < 3 or name.split("/")[1] != abi)
+          if missing:
+              sys.exit(f"::error::Cardboard AAR is missing ABI libraries: {missing}")
+          if unexpected:
+              sys.exit(f"::error::Cardboard AAR includes other ABIs: {unexpected}")
+          print(f"Verified Cardboard SDK classes and native libraries for {abi}")
+          PY
+
+      - name: Upload Cardboard AAR
+        uses: actions/upload-artifact@v4
+        with:
+          name: cardboard-sdk-aar-${{ matrix.abi }}
+          path: ${{ runner.temp }}/cardboard-build/sdk/build/outputs/aar/sdk-debug.aar
+          if-no-files-found: error
+          retention-days: 7
+
+  android-debug:
+    name: Full client base (${{ matrix.abi }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    needs: cardboard
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: [arm64-v8a, x86_64]
+    env:
+      ORG_GRADLE_PROJECT_vrbiliAbi: ${{ matrix.abi }}
+
+    defaults:
+      run:
+        working-directory: client
+
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+          cache-dependency-path: client/android/**/*.gradle*
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Download ABI-matched Cardboard AAR
+        uses: actions/download-artifact@v4
+        with:
+          name: cardboard-sdk-aar-${{ matrix.abi }}
+          path: client/android/app/libs
+
+      - name: Normalize Cardboard AAR filename
+        shell: bash
+        run: mv android/app/libs/sdk-debug.aar android/app/libs/cardboard-sdk.aar
+
+      - name: Install Android platform packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager --install \
+            'platform-tools' \
+            'platforms;android-37' \
+            'build-tools;37.0.0'
+
+      - name: Set up Flutter 3.47.2
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.2'
+          channel: stable
+          cache: false
+
+      - name: Apply upstream Flutter and UI package patches
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $repositoryRoot = $env:GITHUB_WORKSPACE
+          $clientRoot = Join-Path $repositoryRoot 'client'
+          $flutterExecutable = (Get-Command flutter).Source
+          $env:FLUTTER_ROOT = Split-Path -Parent (Split-Path -Parent $flutterExecutable)
+          $env:GITHUB_WORKSPACE = $clientRoot
+          Set-Location $clientRoot
+          Write-Host "FLUTTER_ROOT=$env:FLUTTER_ROOT"
+          Write-Host "GITHUB_WORKSPACE=$env:GITHUB_WORKSPACE"
+          & ./lib/scripts/patch.ps1 -platform android
+
+      - name: Prepare upstream version metadata
+        shell: pwsh
+        run: ./lib/scripts/build.ps1 android
+
+      - name: Build single-ABI debug APK
+        run: flutter build apk --debug --dart-define-from-file=pili_release.json --pub
+
+      - name: Verify APK ABI contents
+        env:
+          TARGET_ABI: ${{ matrix.abi }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import pathlib
+          import sys
+          import zipfile
+
+          apk = pathlib.Path("build/app/outputs/flutter-apk/app-debug.apk")
+          if not apk.is_file():
+              sys.exit(f"::error::Expected APK was not produced: {apk}")
+
+          target_abi = os.environ["TARGET_ABI"]
+          with zipfile.ZipFile(apk) as archive:
+              corrupt_entry = archive.testzip()
+              if corrupt_entry is not None:
+                  sys.exit(f"::error::Corrupt APK entry: {corrupt_entry}")
+              native_entries = sorted(
+                  name for name in archive.namelist()
+                  if name.startswith("lib/") and name.endswith(".so")
+              )
+
+          if not native_entries:
+              sys.exit("::error::APK contains no native libraries")
+
+          included_abis = sorted({name.split("/")[1] for name in native_entries})
+          if included_abis != [target_abi]:
+              sys.exit(
+                  f"::error::Expected only {target_abi} native libraries, found {included_abis}"
+              )
+
+          print(f"Verified {len(native_entries)} native libraries for {target_abi} only")
+          PY
+
+      - name: Stage APK artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p output
+          cp build/app/outputs/flutter-apk/app-debug.apk "output/vrbili-${{ matrix.abi }}-debug.apk"
+
+      - name: Upload full-client base APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: full-client-base-${{ matrix.abi }}
+          path: client/output/vrbili-${{ matrix.abi }}-debug.apk
+          if-no-files-found: error
+          retention-days: 7
