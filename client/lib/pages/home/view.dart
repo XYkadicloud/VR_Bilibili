@@ -239,8 +239,6 @@ class _HomePageState extends CommonPageState<HomePage>
           homePanel: homePanel,
         ),
         routeName: '/vrHome',
-        transition: Transition.noTransition,
-        duration: Duration.zero,
       );
     } finally {
       // Let the popped route detach its feed before restoring the same controllers.

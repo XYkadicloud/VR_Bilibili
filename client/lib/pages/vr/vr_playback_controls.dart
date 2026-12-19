@@ -68,7 +68,7 @@ class _VrPlaybackControlsState extends State<VrPlaybackControls> {
                 : (_dragPosition ?? positionMs.toDouble())
                     .clamp(0, sliderMax)
                     .toDouble();
-            final isPlaying = controller.playerStatus.isPlaying;
+            final isPlaying = controller.playerStatus.value.isPlaying;
             final cinemaLabel = widget.cinemaMode ? '退出影院' : '全屏影院';
             final formattedPosition = _formatTime(
               durationMs == null ? math.max(0, positionMs) : sliderValue.round(),
