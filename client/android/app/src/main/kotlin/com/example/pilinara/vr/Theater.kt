@@ -92,9 +92,6 @@ class Theater(
         }
         // CardboardView includes an optional touch/QR overlay. The app uses its own UI and gaze.
         hideSdkOverlay()
-        // Flutter uses a normal SurfaceView. Keep the Cardboard eyes above that surface while
-        // PixelCopy continues to sample FlutterSurfaceView directly underneath.
-        setZOrderMediaOverlay(true)
         setRenderer(glRenderer)
         isFocusable = false
         setKeepScreenOn(true)
