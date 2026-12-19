@@ -43,6 +43,9 @@ android {
 
         // 每个产物只包含一种 ABI，控制手机下载体积并支持 x86_64 模拟器。
         ndk {
+            // Flutter's plugin applies its default three-ABI filter before this block.
+            // Clear it so the cloud matrix really produces one ABI per APK.
+            abiFilters.clear()
             abiFilters += vrbiliAbi
         }
     }
