@@ -1,0 +1,98 @@
+import 'package:PiliPlus/services/ui_translate/ui_translate_service.dart';
+import 'package:PiliPlus/common/widgets/cover_translate_button.dart';
+import 'package:PiliPlus/common/style.dart';
+import 'package:PiliPlus/common/widgets/image/image_save.dart';
+import 'package:PiliPlus/common/widgets/image/network_img_layer.dart';
+import 'package:PiliPlus/models_new/space/space_archive/item.dart';
+import 'package:PiliPlus/utils/platform_utils.dart';
+import 'package:PiliPlus/utils/storage_pref.dart';
+import 'package:get/get.dart';
+import 'package:material_ui/material_ui.dart';
+
+class MemberComicItem extends StatelessWidget {
+  const MemberComicItem(this.item, {super.key});
+
+  final SpaceArchiveItem item;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    late final style = TextStyle(
+      fontSize: 13,
+      color: theme.colorScheme.onSurfaceVariant,
+    );
+    void onLongPress() => imageSaveDialog(title: item.title, cover: item.cover);
+    return Material(
+      type: MaterialType.transparency,
+      child: InkWell(
+        onTap: () {
+          Get.toNamed(
+            '/webview',
+            parameters: {
+              'url': 'https://manga.bilibili.com/detail/mc${item.param}',
+            },
+          );
+        },
+        onLongPress: onLongPress,
+        onSecondaryTap: PlatformUtils.isMobile ? null : onLongPress,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: Style.safeSpace,
+            vertical: 5,
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SizedBox(height: Style.cardHCoverHeight, child: AspectRatio(
+                aspectRatio: 3 / 4,
+                child: LayoutBuilder(
+                  builder:
+                      (BuildContext context, BoxConstraints boxConstraints) {
+                        return Stack(children: [
+NetworkImgLayer(
+                          src: item.cover,
+                          width: boxConstraints.maxWidth,
+                          height: boxConstraints.maxHeight,
+                          borderRadius: const BorderRadius.all(
+                            Radius.circular(4),
+                          ),
+                        ),
+CoverTranslateButton(cover: item.cover),
+]);
+                      },
+                ),
+              )),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      uiTx(item.title),
+                      maxLines: Pref.videoTitleFull ? 4 : 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    if (item.styles != null) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        item.styles!,
+                        style: style,
+                      ),
+                    ],
+                    if (item.label != null) ...[
+                      Text(
+                        uiTx(item.label!),
+                        style: style,
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

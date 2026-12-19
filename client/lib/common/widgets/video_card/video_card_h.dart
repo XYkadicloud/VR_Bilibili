@@ -1,0 +1,439 @@
+import 'dart:ui' as ui;
+
+import 'package:PiliPlus/common/widgets/card_translate_buttons.dart';
+import 'package:PiliPlus/utils/storage_pref.dart';
+import 'package:PiliPlus/common/style.dart';
+import 'package:PiliPlus/common/widgets/badge.dart';
+import 'package:PiliPlus/common/widgets/image/image_save.dart';
+import 'package:PiliPlus/common/widgets/image/network_img_layer.dart';
+import 'package:PiliPlus/common/widgets/progress_bar/video_progress_indicator.dart';
+import 'package:PiliPlus/common/widgets/stat/stat.dart';
+import 'package:PiliPlus/common/widgets/video_popup_menu.dart';
+import 'package:PiliPlus/http/search.dart';
+import 'package:PiliPlus/models/common/stat_type.dart';
+import 'package:PiliPlus/models/horizontal_video_model.dart';
+import 'package:PiliPlus/models_new/video/video_detail/dimension.dart';
+import 'package:PiliPlus/services/ui_translate/subtitle_video_key.dart';
+import 'package:PiliPlus/services/ui_translate/ui_translate_service.dart';
+import 'package:PiliPlus/utils/date_utils.dart';
+import 'package:PiliPlus/utils/duration_utils.dart';
+import 'package:PiliPlus/utils/global_data.dart';
+import 'package:PiliPlus/utils/num_utils.dart';
+import 'package:PiliPlus/utils/page_utils.dart';
+import 'package:PiliPlus/utils/platform_utils.dart';
+import 'package:get/get.dart';
+import 'package:material_ui/material_ui.dart';
+
+// 视频卡片 - 水平布局
+class VideoCardH extends StatelessWidget {
+  static final RxSet<String> clickedBvids = <String>{}.obs;
+  static const _menuSize = 29.0;
+
+  const VideoCardH({
+    super.key,
+    required this.videoItem,
+    this.onTap,
+    this.onViewLater,
+    this.onRemove,
+    this.translate = true,
+    this.adaptive = false,
+  });
+  final HorizontalVideoModel videoItem;
+  final VoidCallback? onTap;
+  final ValueChanged<int>? onViewLater;
+  final VoidCallback? onRemove;
+
+  /// 是否跟随界面翻译翻译标题；搜索结果用中文搜时置 false，按原文显示。
+  final bool translate;
+  final bool adaptive;
+
+  @override
+  Widget build(BuildContext context) {
+    void onLongPress() => imageSaveDialog(
+      bvid: videoItem.bvid,
+      title: videoItem.title,
+      cover: videoItem.cover,
+    );
+    final theme = Theme.of(context);
+    // 没有任何可定位编号时不显示字幕按钮，避免所有卡片共用一个
+    // 'av:null' 状态键（点一个视频，所有卡片一起转圈）。
+    final subtitleVideoKey = subtitleVideoKeyFor(
+      bvid: videoItem.bvid,
+      aid: videoItem.aid,
+      seasonId: videoItem.seasonId,
+    );
+    return Material(
+      type: .transparency,
+      child: Stack(
+        clipBehavior: .none,
+        children: [
+          InkWell(
+            onLongPress: onLongPress,
+            onSecondaryTap: PlatformUtils.isMobile ? null : onLongPress,
+            onTap:
+                onTap ??
+                () async {
+                  if (videoItem.isPugv ?? false) {
+                    PageUtils.viewPugv(seasonId: videoItem.seasonId);
+                    return;
+                  }
+
+                  if (videoItem.isLive ?? false) {
+                    if (videoItem.roomId case final roomId?) {
+                      PageUtils.toLiveRoom(roomId);
+                    }
+                    return;
+                  }
+
+                  if (videoItem.redirectUrl?.isNotEmpty == true &&
+                      PageUtils.viewPgcFromUri(videoItem.redirectUrl!)) {
+                    return;
+                  }
+
+                  int? cid = videoItem.cid;
+                  Dimension? dimension = videoItem.dimension;
+                  if (cid == null) {
+                    if (await SearchHttp.ab2cWithDimension(
+                          aid: videoItem.aid,
+                          bvid: videoItem.bvid,
+                        )
+                        case final res?) {
+                      cid = res.cid;
+                      dimension = res.dimension;
+                    }
+                  }
+                  if (cid != null) {
+                    PageUtils.toVideoPage(
+                      bvid: videoItem.bvid,
+                      cid: cid,
+                      cover: videoItem.cover,
+                      title: videoItem.title,
+                      dimension: dimension,
+                    );
+                    final String? key =
+                        videoItem.bvid ?? videoItem.aid?.toString();
+                    if (key != null && key.isNotEmpty) {
+                      VideoCardH.clickedBvids.add(key);
+                    }
+                  }
+                },
+            child: Padding(
+              padding: const .symmetric(
+                horizontal: Style.safeSpace,
+                vertical: 5,
+              ),
+              child: Row(
+                crossAxisAlignment: .start,
+                children: [
+                  // 封面高度必须固定，不能跟着格子高度走。
+                  //
+                  // 这里是横向卡片：封面用 AspectRatio，而 Row 给子项的宽度是无限的，
+                  // AspectRatio 会**按可用高度**反推宽度。格子高度一旦因为「标题展开
+                  // 四行」而加高（110 → 148），封面就会跟着放大、把右侧文字挤成细条。
+                  // 所以把封面钉死成原来的高度（旧格子 110 - 上下 padding 各 5 = 100），
+                  // 多出来的高度只留给右侧内容区的标题。
+                  SizedBox(
+                    height: Style.cardHCoverHeight,
+                    child: AspectRatio(
+                      aspectRatio: Style.aspectRatio,
+                      child: LayoutBuilder(
+                        builder: (context, boxConstraints) {
+                          final double maxWidth = boxConstraints.maxWidth;
+                          final double maxHeight = boxConstraints.maxHeight;
+
+                        final progress = videoItem.progress;
+
+                        return Stack(
+                          clipBehavior: .none,
+                          children: [
+                            NetworkImgLayer(
+                              src: videoItem.cover,
+                              width: maxWidth,
+                              height: maxHeight,
+                            ),
+                            if (videoItem.badge case final badge?)
+                              PBadge(
+                                text: uiTx(badge),
+                                top: 6.0,
+                                left: Directionality.of(context) ==
+                                        ui.TextDirection.rtl
+                                    ? 6.0
+                                    : null,
+                                right: Directionality.of(context) ==
+                                        ui.TextDirection.rtl
+                                    ? null
+                                    : 6.0,
+                                type: switch (badge) {
+                                  '充电专属' => .error,
+                                  _ => .primary,
+                                },
+                              ),
+                            if (progress != null && progress != 0) ...[
+                              PBadge(
+                                text: progress == -1
+                                    ? '已看完'
+                                    : '${DurationUtils.formatDuration(progress)}/${DurationUtils.formatDuration(videoItem.duration)}',
+                                left: Directionality.of(context) ==
+                                        ui.TextDirection.rtl
+                                    ? 6
+                                    : null,
+                                right: Directionality.of(context) ==
+                                        ui.TextDirection.rtl
+                                    ? null
+                                    : 6,
+                                bottom: 8,
+                                type: .gray,
+                              ),
+                              Positioned(
+                                left: 0,
+                                bottom: 0,
+                                right: 0,
+                                child: VideoProgressIndicator(
+                                  color: theme.colorScheme.primary,
+                                  backgroundColor:
+                                      theme.colorScheme.secondaryContainer,
+                                  progress: progress == -1
+                                      ? 1
+                                      : progress / videoItem.duration,
+                                ),
+                              ),
+                            ] else if (videoItem.duration > 0)
+                              PBadge(
+                                text: DurationUtils.formatDuration(
+                                  videoItem.duration,
+                                ),
+                                right: 6.0,
+                                bottom: 6.0,
+                                type: .gray,
+                              ),
+
+                            CardTranslateButtons(
+                              cover: videoItem.cover,
+                              videoKey: subtitleVideoKey,
+                              bvid: videoItem.bvid,
+                              aid: videoItem.aid,
+                              cid: videoItem.cid,
+                              seasonId: videoItem.seasonId,
+                              showSubtitle: subtitleVideoKey.isNotEmpty,
+                              showDanmaku: subtitleVideoKey.isNotEmpty,
+                            ),
+                          ],
+                        );
+                      },
+                    ),
+                  ),
+                  ),
+                  const SizedBox(width: 10),
+                  content(theme),
+                ],
+              ),
+            ),
+          ),
+          Positioned(
+            bottom: 0,
+            left: Directionality.of(context) == ui.TextDirection.rtl ? 12 : null,
+            right: Directionality.of(context) == ui.TextDirection.rtl ? null : 12,
+            width: _menuSize,
+            height: _menuSize,
+            child: VideoPopupMenu(
+              iconSize: 17,
+              videoItem: videoItem,
+              onRemove: onRemove,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget content(ThemeData theme) {
+    String pubdate = DateFormatUtils.dateFormat(videoItem.pubdate);
+    if (pubdate != '') pubdate += '  ';
+    return Expanded(
+      child: Column(
+        crossAxisAlignment: .start,
+        children: [
+          Expanded(
+            child: Obx(() {
+              final key = videoItem.bvid ?? videoItem.aid?.toString();
+              final isClicked =
+                  key != null && VideoCardH.clickedBvids.contains(key);
+              final titleList = videoItem.titleList;
+              // 搜索结果标题带 <em> 高亮分段（`titleList`），逐段翻译会译得
+              // 支离破碎，所以界面翻译开启时改成整句走 uiTx：放弃高亮，
+              // 换取一条完整的译文标题。翻译没开时行为与原来完全一致。
+              if (titleList?.isNotEmpty == true &&
+                  !(translate &&
+                      UiTranslateService.contentTranslationActive())) {
+                return Text.rich(
+                  overflow: .ellipsis,
+                  maxLines: Pref.videoTitleFull ? 4 : 2,
+                  TextSpan(
+                    children: titleList!
+                        .map(
+                          (e) => TextSpan(
+                            text: e.text,
+                            style: TextStyle(
+                              fontSize: theme.textTheme.bodyMedium!.fontSize,
+                              height: 1.42,
+                              letterSpacing: 0.3,
+                              color: isClicked
+                                  ? theme.colorScheme.outline
+                                  : e.isEm
+                                  ? theme.colorScheme.primary
+                                  : theme.colorScheme.onSurface,
+                            ),
+                          ),
+                        )
+                        .toList(),
+                  ),
+                );
+              }
+              return Text(
+                uiTxTight(videoItem.title),
+                textAlign: .start,
+                style: TextStyle(
+                  fontSize: theme.textTheme.bodyMedium!.fontSize,
+                  height: 1.42,
+                  letterSpacing: 0.3,
+                  color: isClicked ? theme.colorScheme.outline : null,
+                ),
+                // 与未翻译路径保持一致：也要跟随「标题展开」设置，
+                // 否则开了翻译就永远只有 2 行，和关翻译时看到的行数不一样。
+                maxLines: Pref.videoTitleFull ? 4 : 2,
+                overflow: .ellipsis,
+              );
+            }),
+          ),
+          if (adaptive)
+            _adaptiveMetadata(theme, pubdate)
+          else ...[
+            Obx(
+              () => Text(
+                "$pubdate${remarkedName(
+                  videoItem.owner.mid,
+                  uiTxWide(videoItem.owner.name ?? ''),
+                )}",
+                maxLines: 1,
+                style: TextStyle(
+                  fontSize: 12,
+                  height: 1,
+                  color: theme.colorScheme.outline,
+                  overflow: .clip,
+                ),
+              ),
+            ),
+            if (videoItem.isLive != true) ...[
+              const SizedBox(height: 3),
+              Row(
+                spacing: 8,
+                children: [
+                  StatWidget(
+                    type: .play,
+                    value: videoItem.stat.view,
+                  ),
+                  StatWidget(
+                    type: .danmaku,
+                    value: videoItem.stat.danmu,
+                  ),
+                ],
+              ),
+            ],
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _adaptiveMetadata(ThemeData theme, String pubdate) {
+    final play = NumUtils.numFormat(videoItem.stat.view);
+    final danmaku = NumUtils.numFormat(videoItem.stat.danmu);
+    return Padding(
+      // 两行都避开右下角 29dp 菜单，并留 6dp 间隔。
+      padding: const EdgeInsetsDirectional.only(end: _menuSize + 6),
+      child: Obx(() {
+        final owner = remarkedName(
+          videoItem.owner.mid,
+          uiTxWide(videoItem.owner.name ?? ''),
+        );
+        return LayoutBuilder(
+          builder: (context, constraints) {
+            final style = DefaultTextStyle.of(context).style.copyWith(
+              fontSize: 12,
+              fontWeight: MediaQuery.boldTextOf(context) ? FontWeight.bold : null,
+              letterSpacing: MediaQuery.maybeLetterSpacingOverrideOf(context),
+              wordSpacing: MediaQuery.maybeWordSpacingOverrideOf(context),
+              color: theme.colorScheme.outline,
+            );
+            double textWidth(String text) {
+              final painter = TextPainter(
+                text: TextSpan(text: text, style: style),
+                textDirection: Directionality.of(context),
+                textScaler: MediaQuery.textScalerOf(context),
+                locale: Localizations.maybeLocaleOf(context),
+                maxLines: 1,
+              )..layout();
+              final width = painter.didExceedMaxLines
+                  ? double.infinity
+                  : painter.width;
+              painter.dispose();
+              return width;
+            }
+
+            Widget stat(StatType type, String value) {
+              final color = theme.colorScheme.outline.withValues(alpha: 0.8);
+              return Row(
+                mainAxisSize: .min,
+                spacing: 2,
+                children: [
+                  Icon(
+                    type.iconData,
+                    semanticLabel: uiTx(type.label),
+                    size: 13,
+                    color: color,
+                  ),
+                  Flexible(
+                    child: Text(
+                      value,
+                      style: style.copyWith(color: color),
+                      maxLines: 1,
+                      overflow: .ellipsis,
+                    ),
+                  ),
+                ],
+              );
+            }
+
+            final fullOwner = '$pubdate$owner'.trimRight();
+            final showDate = textWidth(fullOwner) <= constraints.maxWidth;
+            // 每项含 13dp 图标、2dp 图文间隔，两项之间保持 8dp。
+            final showDanmaku =
+                30 + 8 + textWidth(play) + textWidth(danmaku) <=
+                constraints.maxWidth;
+            return Column(
+              crossAxisAlignment: .start,
+              children: [
+                Text(
+                  showDate ? fullOwner : owner,
+                  style: style.copyWith(height: 1),
+                  maxLines: 1,
+                  overflow: .ellipsis,
+                ),
+                if (videoItem.isLive != true && constraints.maxWidth >= 15) ...[
+                  const SizedBox(height: 3),
+                  Row(
+                    spacing: 8,
+                    children: [
+                      Flexible(child: stat(.play, play)),
+                      if (showDanmaku) stat(.danmaku, danmaku),
+                    ],
+                  ),
+                ],
+              ],
+            );
+          },
+        );
+      }),
+    );
+  }
+}

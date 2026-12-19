@@ -1,5 +1,11 @@
 # 第三方组件声明
 
+## PiliBabel 手机客户端源码
+
+`client/` 包含完整的 [PiliBabel](https://github.com/SiqYin/PiliBabel) 源码，固定于提交 `7d4b92a657d35dae2648810948bf2defd221f946`。该代码以 GNU GPL-3.0 发布，原始许可证保留在 `client/LICENSE`，上游说明与修改记录见 `client/STATEMENT.md` 和 `client/UPSTREAM-SYNC.md`。源码继承 PiliNara / PiliPlus，保留了其页面、HTTP/gRPC 客户端、账号流程、模型和播放器。
+
+本项目在该源码上增加 Cardboard 空间窗口、Android 宿主与手柄输入适配。请以 `client/LICENSE` 和各文件头部的原始许可为准分发，并在公开发行时一并提供对应完整源代码与修改说明。
+
 ## Google Cardboard SDK
 
 本应用使用 Google Cardboard SDK v1.36.0。SDK 使用 Apache License 2.0，构建版本固定在 [OpenNOW-VR 的 Cardboard 目录](https://github.com/XYkadicloud/OpenNOW-VR/tree/608d3803218e2a7dba6f6d691ea498e889d6381e/third_party/cardboard)，构建参数见 Actions 工作流。

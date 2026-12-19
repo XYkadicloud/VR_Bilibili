@@ -1,0 +1,17 @@
+enum BottomControlType {
+  playOrPause,
+  pre,
+  next,
+  time,
+  episode,
+  hires,
+  fit,
+  subtitle,
+  speed,
+  fullscreen,
+  viewPoints,
+  superResolution,
+  dmChart,
+  qa,
+  aiTranslate,
+}

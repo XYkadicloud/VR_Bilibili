@@ -1,0 +1,241 @@
+import 'package:PiliPlus/http/loading_state.dart';
+import 'package:PiliPlus/http/video.dart';
+import 'package:PiliPlus/models/common/account_type.dart';
+import 'package:PiliPlus/models/common/video/video_decode_type.dart';
+import 'package:PiliPlus/models/common/video/video_quality.dart';
+import 'package:PiliPlus/models/common/video/video_type.dart';
+import 'package:PiliPlus/models/video/play/url.dart';
+import 'package:PiliPlus/models_new/download/bili_download_entry_info.dart';
+import 'package:PiliPlus/models_new/download/bili_download_media_file_info.dart';
+import 'package:PiliPlus/models_new/sponsor_block/segment_item.dart';
+import 'package:PiliPlus/utils/accounts.dart';
+import 'package:PiliPlus/utils/storage_pref.dart';
+import 'package:PiliPlus/utils/video_utils.dart';
+import 'package:collection/collection.dart';
+
+abstract final class DownloadHttp {
+  /// 在候选直链里插入一条 Akamai 全球边缘变体，放在主线路之后的第二位：
+  /// 境外网络从 B 站大陆镜像取流常被限速到 100KB/s 左右，下载器的测速换线
+  /// 因此能在几秒内轮到海外边缘。候选不足或本就有海外节点时原样返回。
+  static List<String> withOverseasCandidate(
+    List<String> candidates,
+    Iterable<String> sourceUrls,
+  ) {
+    if (candidates.isEmpty) {
+      return candidates;
+    }
+    for (final url in sourceUrls) {
+      final akamai = VideoUtils.akamaiVariant(url);
+      if (akamai != null && !candidates.contains(akamai)) {
+        return [candidates.first, akamai, ...candidates.skip(1)];
+      }
+    }
+    return candidates;
+  }
+
+  static const String referer = "https://www.bilibili.com/";
+  static const String userAgent = "Bilibili Freedoooooom/MarkII";
+
+  static Future<DownloadVideoUrlResult> getVideoUrl({
+    required BiliDownloadEntryInfo entry,
+    SourceInfo? source,
+    PageInfo? pageData,
+    EpInfo? ep,
+  }) async {
+    final isLogin = Accounts.get(AccountType.video).isLogin;
+    final res = await VideoHttp.videoUrl(
+      avid: entry.avid,
+      bvid: entry.bvid,
+      cid: entry.cid,
+      seasonId: entry.seasonId,
+      epid: ep?.episodeId,
+      qn: entry.preferedVideoQuality,
+      tryLook: !isLogin && Pref.p1080,
+      videoType: switch (ep?.from) {
+        'pugv' => VideoType.pugv,
+        != null when isLogin => VideoType.pgc,
+        _ => VideoType.ugc,
+      },
+      // 下载器固定用「Safari UA + Referer」发媒体请求（见 download_manager），
+      // 而且会改写主机做海外候选 —— 只能吃 Web 令牌，APP 令牌会 403。
+      allowAppSource: false,
+      voiceBalance: true,
+    );
+    if (res case Success(:final response)) {
+      entry.volume = response.volume;
+      final dash = response.dash;
+      if (dash != null) {
+        final (
+          int targetQuality,
+          FormatItem targetFormat,
+          VideoDecodeFormatType targetDecode,
+          VideoItem videoDash,
+        ) = VideoUtils.findTargetVideo(
+          dash.video!,
+          entry.preferedVideoQuality,
+          response.acceptQuality,
+          response.supportFormats!,
+          Pref.preferCodecs,
+        );
+        final videoUrl = VideoUtils.getCdnUrl(videoDash.playUrls);
+
+        entry
+          ..typeTag = targetQuality.toString()
+          ..videoQuality = targetQuality
+          ..preferedVideoQuality = targetQuality
+          ..qualityPithyDescription =
+              targetFormat.displayDesc ??
+              VideoQuality.fromCode(targetQuality).shortDesc;
+        final Type2File videoFile = Type2File(
+          id: videoDash.id,
+          baseUrl: videoUrl,
+          bandwidth: videoDash.bandWidth!,
+          codecid: videoDash.codecid!,
+          size: 0,
+          md5: '',
+          noRexcode: false,
+          frameRate: videoDash.frameRate ?? '',
+          width: videoDash.width!,
+          height: videoDash.height!,
+          dashDrmType: 0,
+        );
+        List<Type2File>? audioFileList;
+        List<String>? audioUrls;
+        final List<AudioItem>? audioList = dash.audio;
+        if (audioList != null && audioList.isNotEmpty) {
+          final preferAudioQa =
+              entry.preferedAudioQuality ?? Pref.defaultAudioQa;
+          final audioDash = VideoUtils.findTargetAudio(
+            audioList,
+            preferAudioQa,          );
+          final audioUrl = VideoUtils.getCdnUrl(
+            audioDash.playUrls,
+            isAudio: true,
+            preferAkamai: VideoUtils.downloadPreferAkamai,
+          );
+          audioFileList = [
+            Type2File(
+              id: audioDash.id,
+              baseUrl: audioUrl,
+              bandwidth: audioDash.bandWidth!,
+              codecid: audioDash.codecid!,
+              size: 0,
+              md5: '',
+              noRexcode: false,
+              frameRate: audioDash.frameRate!,
+              width: audioDash.width!,
+              height: audioDash.height!,
+              dashDrmType: 0,
+            ),
+          ];
+          entry.hasDashAudio = true;
+          audioUrls = withOverseasCandidate(
+            [audioUrl, ...audioDash.playUrls.where((u) => u != audioUrl)],
+            audioDash.playUrls,
+          );
+        }
+        return DownloadVideoUrlResult(
+          mediaFileInfo: Type2(
+            duration: dash.duration!,
+            video: [videoFile],
+            audio: audioFileList,
+            referer: referer,
+            userAgent: userAgent,
+          ),
+          clipInfoList: response.clipInfoList,
+          volume: entry.volume,
+          videoUrls: withOverseasCandidate(
+            [videoUrl, ...videoDash.playUrls.where((u) => u != videoUrl)],
+            videoDash.playUrls,
+          ),
+          audioUrls: audioUrls,
+        );
+      } else {
+        final first = response.durl!.first;
+        final List<Type1Segment> segmentList = [
+          Type1Segment(
+            backupUrls: [],
+            bytes: first.size!,
+            duration: first.length!,
+            md5: '',
+            metaUrl: '',
+            order: first.order!,
+            url: VideoUtils.getCdnUrl(first.playUrls, preferAkamai: VideoUtils.downloadPreferAkamai),
+          ),
+        ];
+        final FormatItem? formatItem = response.supportFormats
+            ?.firstWhereOrNull((e) => e.quality == response.quality);
+        final String description =
+            formatItem?.newDesc ?? VideoQuality.clear480.desc;
+        final int targetVideoQa =
+            formatItem?.quality ?? VideoQuality.clear480.code;
+
+        entry
+          ..mediaType = 1
+          ..typeTag = targetVideoQa.toString()
+          ..videoQuality = targetVideoQa
+          ..preferedVideoQuality = targetVideoQa
+          ..qualityPithyDescription = description;
+
+        final List<Type1PlayerCodecConfig> playerCodecConfigList = [
+          Type1PlayerCodecConfig(
+            player: "IJK_PLAYER",
+            useIjkMediaCodec: false,
+          ),
+          Type1PlayerCodecConfig(
+            player: "ANDROID_PLAYER",
+            useIjkMediaCodec: false,
+          ),
+        ];
+
+        return DownloadVideoUrlResult(
+          mediaFileInfo: Type1(
+            from: pageData?.from ?? ep?.from,
+            quality: entry.preferedVideoQuality,
+            typeTag: entry.typeTag,
+            description: description,
+            playerCodecConfigList: playerCodecConfigList,
+            segmentList: segmentList,
+            parseTimestampMilli: 0,
+            availablePeriodMilli: 0,
+            isDownloaded: false,
+            isResolved: true,
+            timeLength: 0,
+            marlinToken: '',
+            videoCodecId: 0,
+            videoProject: true,
+            format: response.format!,
+            playerError: 0,
+            needVip: false,
+            needLogin: false,
+            intact: false,
+            referer: referer,
+            userAgent: userAgent,
+          ),
+          clipInfoList: response.clipInfoList,
+          volume: entry.volume,
+        );
+      }
+    } else {
+      throw res.toString();
+    }
+  }
+}
+
+class DownloadVideoUrlResult {
+  final BiliDownloadMediaInfo mediaFileInfo;
+  final List<SegmentItemModel>? clipInfoList;
+  final Volume? volume;
+
+  /// 主线路 + 备用线路的候选直链（供下载器慢速/失败时自动换线）
+  final List<String>? videoUrls;
+  final List<String>? audioUrls;
+
+  const DownloadVideoUrlResult({
+    required this.mediaFileInfo,
+    this.clipInfoList,
+    this.volume,
+    this.videoUrls,
+    this.audioUrls,
+  });
+}

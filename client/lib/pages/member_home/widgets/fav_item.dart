@@ -1,0 +1,85 @@
+import 'package:PiliPlus/services/ui_translate/ui_translate_service.dart';
+import 'package:PiliPlus/common/widgets/cover_translate_button.dart';
+import 'package:PiliPlus/common/style.dart';
+import 'package:PiliPlus/common/widgets/image/image_save.dart';
+import 'package:PiliPlus/common/widgets/image/network_img_layer.dart';
+import 'package:PiliPlus/models_new/space/space_fav/list.dart';
+import 'package:PiliPlus/utils/platform_utils.dart';
+import 'package:PiliPlus/utils/utils.dart';
+import 'package:PiliPlus/utils/storage_pref.dart';
+import 'package:get/get.dart';
+import 'package:material_ui/material_ui.dart';
+
+class MemberFavItem extends StatelessWidget {
+  const MemberFavItem(this.item, {super.key});
+
+  final SpaceFavItemModel item;
+
+  @override
+  Widget build(BuildContext context) {
+    void onLongPress() => imageSaveDialog(
+      title: item.title,
+      cover: item.cover,
+    );
+    return Material(
+      type: MaterialType.transparency,
+      child: InkWell(
+        onTap: () {
+          Get.toNamed(
+            '/favDetail',
+            parameters: {
+              'mediaId': item.mediaId.toString(),
+              'heroTag': Utils.makeHeroTag(item.mediaId),
+            },
+          );
+        },
+        onLongPress: onLongPress,
+        onSecondaryTap: PlatformUtils.isMobile ? null : onLongPress,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: Style.safeSpace,
+            vertical: 5,
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Stack(children: [
+NetworkImgLayer(
+                src: item.cover,
+                width: 160,
+                height: 100,
+              ),
+CoverTranslateButton(cover: item.cover),
+]),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      uiTx(item.title!),
+                      maxLines: Pref.videoTitleFull ? 4 : 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    const Spacer(),
+                    Text(
+                      uiTxP('{0}个内容 · {1}', [
+                        item.count,
+                        uiTx(item.isPublic == 1 ? '私密' : '公开'),
+                      ]),
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: Theme.of(context).colorScheme.outline,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

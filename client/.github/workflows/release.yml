@@ -1,0 +1,147 @@
+name: Release APK
+
+# 打 tag（v*）即自动构建 release APK 并发布一个 GitHub Release。
+# 复用与 debug 工作流相同的补丁 Flutter SDK + material_ui/cupertino_ui 流程；
+# 用自带的 GITHUB_TOKEN（permissions: contents: write）创建 Release，
+# 因此不需要额外的个人访问权限来产出发布物。
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "已有要发布的 tag（留空则用当前 commit 的 tag）"
+        required: false
+        default: ""
+
+env:
+  FLUTTER_VERSION_FILE: pubspec.yaml
+
+jobs:
+  android-release:
+    name: Build & publish release APK
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: "zulu"
+          java-version: "17"
+          cache: "gradle"
+          cache-dependency-path: |
+            android/*.gradle*
+            android/**/gradle-wrapper.properties
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version-file: ${{ env.FLUTTER_VERSION_FILE }}
+          cache: true
+
+      - name: Prep env (git ownership / analytics / FLUTTER_ROOT)
+        run: |
+          git config --global --add safe.directory '*'
+          flutter --version
+          FR="$(cd "$(dirname "$(dirname "$(readlink -f "$(command -v flutter)")")")" && pwd)"
+          echo "FLUTTER_ROOT=$FR" >> "$GITHUB_ENV"
+
+      - name: Resolve deps
+        run: flutter pub get
+
+      - name: Patch Flutter + material_ui (patch.ps1)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./lib/scripts/patch.ps1 -platform android
+
+      - name: Version + pili_release.json (build.ps1)
+        shell: pwsh
+        run: ./lib/scripts/build.ps1
+
+      - name: Setup release signing (stable key)
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          # 用固定的 release keystore 签名（存于仓库 Secrets），使各版本签名一致。
+          # 未配置 secrets 时自动跳过（回退到原有 debug 签名），向后兼容。
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "no KEYSTORE_B64 secret; skipping stable signing"
+            exit 0
+          fi
+          printf '%s' "$KEYSTORE_B64" | base64 -d > android/app/pilibabel-release.jks
+          { echo "storeFile=pilibabel-release.jks"; echo "storePassword=$KEYSTORE_PASSWORD"; echo "keyAlias=$KEY_ALIAS"; echo "keyPassword=$KEY_PASSWORD"; } > android/key.properties
+          echo "release signing key installed"
+
+      - name: Cache Android NDK
+        # Flutter 要的 NDK 28.2 不在 runner 镜像预装列表里（预装 27.3 / 29.0 / 30.0），
+        # 每次构建都要现下约 2.6 GB，而这个下载在 CI 上时好时坏（2026-10-10 期间连续
+        # 多轮卡在 10~16% 后超时）。这里把成功下载的那份缓存下来，之后的构建就不再
+        # 依赖网络。不能靠改 ndkVersion 绕开：app_links 与 android_file_picker 都
+        # 声明需要 28.2，AGP 要求工程与所有插件的 NDK 版本一致，改低会直接报
+        # "Your project is configured with Android NDK ..."。
+        # key 用 pubspec 的哈希：NDK 版本由 Flutter 决定，而 pubspec 钉死了 flutter
+        # 版本，Flutter 一升级缓存即自动失效。路径即 runner 镜像的 ANDROID_HOME。
+        uses: actions/cache@v4
+        continue-on-error: true
+        with:
+          path: /usr/local/lib/android/sdk/ndk
+          key: android-ndk-${{ runner.os }}-${{ hashFiles('pubspec.yaml') }}
+
+      - name: Build Release APK
+        run: |
+          set +e
+          code=1
+          for attempt in 1 2 3 4; do
+            echo "### 尝试 $attempt/4：flutter build apk"
+            flutter build apk --release --target-platform android-arm,android-arm64 --split-debug-info=split-debug --dart-define-from-file=pili_release.json --pub > build.log 2>&1
+            code=$?
+            if [ "$code" -eq 0 ]; then break; fi
+            echo "::warning title=BuildRetry::第 $attempt 次 flutter build 失败（exit=$code）"
+            [ "$attempt" -lt 4 ] && sleep 20
+          done
+          echo "### flutter build apk --release (exit=$code)" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          tail -n 180 build.log >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          grep -iE "error:|error -|FAILURE|What went wrong|Execution failed|^e: |BUILD FAILED|Target .* failed|Keystore|NDK|Could not|not found" build.log | head -n 40 | \
+            while IFS= read -r line; do
+              msg=$(printf '%s' "$line" | sed 's/%/%25/g; s/:/%3A/g')
+              echo "::error title=BuildError::$msg"
+            done
+          if [ "$code" -ne 0 ]; then exit 1; fi
+
+      - name: Rename Release APK
+        shell: bash
+        run: |
+          mkdir -p output
+          cp "build/app/outputs/flutter-apk/app-release.apk" "output/PiliBabel.apk" 2>/dev/null || true
+          ls -lh output || true
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME:-${{ github.event.inputs.tag }}}"
+          echo "publishing release for tag: $TAG"
+          # 若 release 已存在则跳过创建，直接上传
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --target "$GITHUB_SHA" \
+              --title "PiliBabel $TAG" \
+              --notes-file .github/release-notes.md
+          fi
+          gh release upload "$TAG" output/PiliBabel.apk --clobber

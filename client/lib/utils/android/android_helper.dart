@@ -1,0 +1,144 @@
+import 'dart:convert';
+import 'dart:io' show Platform;
+import 'dart:ui';
+
+import 'package:PiliPlus/utils/android/bindings.g.dart';
+import 'package:PiliPlus/utils/utils.dart';
+import 'package:flutter/services.dart';
+import 'package:jni/jni.dart';
+
+abstract final class PiliAndroidHelper {
+  @pragma('vm:prefer-inline')
+  static void back() => AndroidHelper.back();
+
+  static void biliSendCommAntifraud(
+    int action,
+    int oid,
+    int type,
+    int rpId,
+    int root,
+    int parent,
+    int ctime,
+    String commentText,
+    List pictures,
+    String sourceId,
+    int uid,
+    String cookie,
+  ) {
+    final jCommentText = commentText.toJString();
+    final jSourceId = sourceId.toJString();
+    final jCookie = cookie.toJString();
+    final jPictures = pictures.isEmpty
+        ? null
+        : jsonEncode(pictures).toJString();
+
+    try {
+      AndroidHelper.biliSendCommAntifraud(
+        action,
+        oid,
+        type,
+        rpId,
+        root,
+        parent,
+        ctime,
+        jCommentText,
+        jPictures,
+        jSourceId,
+        uid,
+        jCookie,
+      );
+    } catch (e) {
+      Utils.reportError(e);
+    } finally {
+      jCommentText.release();
+      jSourceId.release();
+      jCookie.release();
+      jPictures?.release();
+    }
+  }
+
+  @pragma('vm:prefer-inline')
+  static void openLinkVerifySettings() =>
+      AndroidHelper.openLinkVerifySettings();
+
+  static bool openMusic(String title, String? artist, String? album) {
+    final jTitle = title.toJString();
+    final jArtist = artist?.toJString();
+    final jAlbum = album?.toJString();
+    try {
+      return AndroidHelper.openMusic(jTitle, jArtist, jAlbum);
+    } finally {
+      jTitle.release();
+      jArtist?.release();
+      jAlbum?.release();
+    }
+  }
+
+  @pragma('vm:prefer-inline')
+  static void enterPip(
+    int width,
+    int height, {
+    required bool autoEnter,
+    required bool isLive,
+    required bool isPlaying,
+  }) => AndroidHelper.enterPip(
+    PlatformDispatcher.instance.engineId!,
+    width,
+    height,
+    autoEnter,
+    isLive,
+    isPlaying,
+  );
+
+  @pragma('vm:prefer-inline')
+  static void disableAutoEnterPip() =>
+      AndroidHelper.disableAutoEnterPip(PlatformDispatcher.instance.engineId!);
+
+  static (int, int)? maxScreenSize() {
+    final jIArr = AndroidHelper.maxScreenSize();
+    if (jIArr != null) {
+      try {
+        return (jIArr[0], jIArr[1]);
+      } finally {
+        jIArr.release();
+      }
+    }
+    return null;
+  }
+
+  static void createShortcut(String id, String uri, String label, String path) {
+    final jId = id.toJString();
+    final jUri = uri.toJString();
+    final jLabel = label.toJString();
+    final jPath = path.toJString();
+    try {
+      AndroidHelper.createShortcut(jId, jUri, jLabel, jPath);
+    } finally {
+      jId.release();
+      jUri.release();
+      jLabel.release();
+      jPath.release();
+    }
+  }
+
+  /// 与 MainActivity 的 MethodChannel 同名。用于那些不适合走 jnigen 生成代码的
+  /// 原生调用（jnigen 需要单独跑代码生成，CI 不会自动执行）。
+  static const MethodChannel _channel = MethodChannel('PiliNara');
+
+  /// 申请 Wi-Fi 组播锁。
+  ///
+  /// Android 7.0 起 Wi-Fi 省电模式会丢弃所有组播/广播帧，投屏（SSDP 发现）因此
+  /// 完全搜不到设备。非 Android 平台直接返回 true，因为没有这层限制。
+  ///
+  /// 锁的生命周期由原生 `MainActivity` 在 `onStart`/`onStop` 之间管理，Dart 侧
+  /// 只在进入投屏时确保它已被持有，不负责释放。
+  static Future<bool> acquireMulticastLock() async {
+    if (!Platform.isAndroid) return true;
+    try {
+      return await _channel.invokeMethod<bool>('acquireMulticastLock') ?? false;
+    } catch (_) {
+      // 拿不到锁不应让功能崩溃，只是搜不到设备。
+      return false;
+    }
+  }
+}
