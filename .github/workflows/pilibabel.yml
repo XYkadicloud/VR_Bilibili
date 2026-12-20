@@ -1,7 +1,8 @@
-name: PiliBabel full client base
+name: PiliBabel Cardboard builds
 
-# 手动触发，便于分别取用手机 ARM64 与 MuMu x86_64 的基线 APK。
 on:
+  push:
+    branches: [main, master, codex/pilibabel-cardboard]
   workflow_dispatch:
 
 permissions:
@@ -177,17 +178,22 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  android-debug:
-    name: Full client base (${{ matrix.abi }})
+  android-client:
+    name: Full client ${{ matrix.mode }} (${{ matrix.abi }})
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     needs: cardboard
     strategy:
       fail-fast: false
       matrix:
-        abi: [arm64-v8a, x86_64]
+        include:
+          - abi: arm64-v8a
+            mode: release
+          - abi: x86_64
+            mode: debug
     env:
       ORG_GRADLE_PROJECT_vrbiliAbi: ${{ matrix.abi }}
+      VRBILI_BUILD_MODE: ${{ matrix.mode }}
 
     defaults:
       run:
@@ -257,8 +263,8 @@ jobs:
         shell: pwsh
         run: ./lib/scripts/build.ps1 android
 
-      - name: Build single-ABI debug APK
-        run: flutter build apk --debug --dart-define-from-file=pili_release.json --pub
+      - name: Build single-ABI APK
+        run: flutter build apk --${VRBILI_BUILD_MODE} --dart-define-from-file=pili_release.json --pub
 
       - name: Verify APK ABI contents
         env:
@@ -270,7 +276,8 @@ jobs:
           import sys
           import zipfile
 
-          apk = pathlib.Path("build/app/outputs/flutter-apk/app-debug.apk")
+          build_mode = os.environ["VRBILI_BUILD_MODE"]
+          apk = pathlib.Path(f"build/app/outputs/flutter-apk/app-{build_mode}.apk")
           if not apk.is_file():
               sys.exit(f"::error::Expected APK was not produced: {apk}")
 
@@ -293,7 +300,11 @@ jobs:
                   f"::error::Expected only {target_abi} native libraries, found {included_abis}"
               )
 
+          size_bytes = apk.stat().st_size
           print(f"Verified {len(native_entries)} native libraries for {target_abi} only")
+          print(f"{build_mode.title()} APK size: {size_bytes} bytes")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write(f"\n### APK size\n- {target_abi} {build_mode}: {size_bytes:,} bytes\n")
           PY
 
       - name: Stage APK artifact
@@ -301,12 +312,12 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p output
-          cp build/app/outputs/flutter-apk/app-debug.apk "output/vrbili-${{ matrix.abi }}-debug.apk"
+          cp "build/app/outputs/flutter-apk/app-${VRBILI_BUILD_MODE}.apk" "output/vrbili-${{ matrix.abi }}-${VRBILI_BUILD_MODE}.apk"
 
-      - name: Upload full-client base APK
+      - name: Upload full-client APK
         uses: actions/upload-artifact@v4
         with:
-          name: full-client-base-${{ matrix.abi }}
-          path: client/output/vrbili-${{ matrix.abi }}-debug.apk
+          name: vrbili-${{ matrix.abi }}-${{ matrix.mode }}-apk
+          path: client/output/vrbili-${{ matrix.abi }}-${{ matrix.mode }}.apk
           if-no-files-found: error
           retention-days: 7

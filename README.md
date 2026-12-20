@@ -1,6 +1,8 @@
 # VR 哔哩空间
 
-面向 Android 手机和 Google Cardboard 的第三方哔哩哔哩客户端预览。0.3 空间版围绕多悬浮窗重新组织观看体验，保留独立的手机界面。
+面向 Android 手机和 Google Cardboard 的第三方哔哩哔哩客户端。主要客户端位于 `client/`，基于公开的 PiliBabel / PiliPlus Flutter 源码，并接入 Cardboard 头显渲染、手柄映射和空间面板。
+
+仓库根目录 `app/` 还保留一套独立的 Compose 空间客户端，由 `android.yml` 工作流构建。本文的完整客户端安装说明对应 `client/` 和 `pilibabel.yml`。
 
 本项目仍在开发，当前版本不能作为完整功能的官方客户端替代品。B 站部分接口存在访问限制，详见下方验证状态。
 
@@ -16,7 +18,7 @@
 
 - 真实热门视频列表、封面、关键词搜索以及 BV 号和站内视频链接解析。
 - 手机横竖屏布局、两侧 VR 内容窗口和独立播放控制栏。
-- Media3 播放、本地视频文件选择、播放进度、倍速、分 P、音量与弹幕开关。
+- media_kit / mpv 播放、本地视频文件选择、播放进度、倍速、分 P、音量与弹幕开关。
 - 平面、180°、360° 投影，以及单眼、左右 SBS、上下 TB 片源布局。
 - 本机历史、收藏和稍后再看列表。这些列表不代表 B 站账号同步数据。
 - 评论侧窗及加载失败状态，动态保留打开官方页面的入口。
@@ -46,25 +48,25 @@
 
 Android 最低版本为 7.0（API 24）。Cardboard 手机体验需要陀螺仪和适合手机的双镜片头显。模拟器适合验证布局、按钮和视频流程，不能替代真机头显体验。
 
-所有 APK 和 Cardboard AAR 均由 [GitHub Actions](https://github.com/XYkadicloud/VR_Bilibili/actions/workflows/android.yml) 编译。手机选择 `arm64-v8a`，MuMu 选择 `x86_64`。下载和安装命令见 [构建说明](README_build.md)。
+完整客户端的 ARM64 release APK、x86_64 debug APK 和 Cardboard AAR 由 [PiliBabel Cardboard 工作流](https://github.com/XYkadicloud/VR_Bilibili/actions/workflows/pilibabel.yml) 在 GitHub Actions 云端构建。手机选择 `arm64-v8a`，MuMu 选择 `x86_64`。独立 Compose 空间客户端由 [Android 工作流](https://github.com/XYkadicloud/VR_Bilibili/actions/workflows/android.yml) 构建。下载和安装命令见 [构建说明](README_build.md)。
 
-0.3 预览版包名为 `dev.vrbili.spatial`。已有 `dev.vrbili.preview` 和 `dev.vrbili.debug` 安装会保留并可共存，各版本的本机数据相互独立。
+完整客户端 ARM64 release 包名为 `dev.vrbili.client`，MuMu debug 包名为 `dev.vrbili.client.debug`。根目录 Compose 空间客户端包名为 `dev.vrbili.spatial`，不同包名的数据独立保存。
 
 清单使用 `android:installLocation="preferExternal"`，请求系统优先外部存储安装，实际位置由设备和系统决定。**SD 卡卸载、物理拔出或进入会卸载 SD 卡的 USB 大容量存储模式时，应用会被系统终止，重新挂载前不可使用。**
 
 ## 验证状态
 
-0.3 空间版本轮正在等待 GitHub Actions 构建与 MuMu 复测，尚未声称验收完成。
+上一轮完整客户端云端构建已通过。当前工作流会在开发分支更新后构建 ARM64 release 与 x86_64 debug APK。MuMu 当前 ADB 端口不可连接，因此本轮安装和运行复测尚未完成。
 
 | 环节 | 已知情况 |
 | --- | --- |
-| 0.2 云端构建 | ARM64、x86_64 和 Cardboard AAR 曾构建成功，43 项 JVM 测试通过 |
-| 0.2 MuMu | 已验证启动、真实热门数据、本地视频 2D 解码及 Cardboard 双眼显示 |
-| 0.3 多窗口与影院 | 本轮等待 CI 与 MuMu，真机舒适度未验证 |
+| 完整客户端云端构建 | ARM64、x86_64 和 Cardboard AAR 的上一轮构建成功；当前 ARM64 release 与 x86_64 debug 轮等待 CI 结果 |
+| MuMu | 当前 ADB 设备列表为空，`127.0.0.1:16384` 拒绝连接，无法确认本轮 APK 的界面和播放状态 |
+| 多窗口与影院 | 源码包含两侧内容窗、独立播放栏和全屏影院布局；头显中的尺寸、遮挡和舒适度尚待实机验证 |
 | B 站在线播放 | 获取过 DASH 音视频地址，但直连 CDN 曾返回 HTTP 403，尚未确认可用 |
 | 评论 | 接口曾返回无有效内容的响应，当前仍有加载失败情况 |
 | 登录及账号 Cookie | 官方网页入口和本人 Cookie 认证代码已接入，真人登录及登录后播放未验证 |
-| 180° / 360° / SBS / TB | 已接入渲染路径，真实片源方向与左右眼对应未验证 |
+| 180° / 360° / SBS / TB | 已接入手动选择的投影与双眼布局，真实片源方向与左右眼对应未验证 |
 | 真手机头显、手柄 | 尚待真机验证 |
 
 应用不伪造客户端身份、指纹或请求头来绕过第三方访问控制。官方页面需要登录或验证时，由用户在官方流程中完成。
