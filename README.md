@@ -56,11 +56,11 @@ Android 最低版本为 7.0（API 24）。Cardboard 手机体验需要陀螺仪�
 
 ## 验证状态
 
-上一轮完整客户端云端构建已通过。当前工作流会在开发分支更新后构建 ARM64 release 与 x86_64 debug APK。MuMu 当前 ADB 端口不可连接，因此本轮安装和运行复测尚未完成。
+完整客户端云端构建已通过，记录见 [Actions run 50592272653](https://github.com/XYkadicloud/VR_Bilibili/actions/runs/50592272653)。ARM64 release artifact 压缩包为 50,193,930 字节，上一轮 ARM64 debug artifact 压缩包为 128,144,901 字节，压缩包体积约少 61%。精确 APK 文件大小未从公开 job 日志取得。MuMu 当前 ADB 端口不可连接，因此本轮安装和运行复测尚未完成。
 
 | 环节 | 已知情况 |
 | --- | --- |
-| 完整客户端云端构建 | ARM64、x86_64 和 Cardboard AAR 的上一轮构建成功；当前 ARM64 release 与 x86_64 debug 轮等待 CI 结果 |
+| 完整客户端云端构建 | run `50592272653` 的 ARM64 release、x86_64 debug 和两种 ABI 的 Cardboard AAR 全部成功 |
 | MuMu | 当前 ADB 设备列表为空，`127.0.0.1:16384` 拒绝连接，无法确认本轮 APK 的界面和播放状态 |
 | 多窗口与影院 | 源码包含两侧内容窗、独立播放栏和全屏影院布局；头显中的尺寸、遮挡和舒适度尚待实机验证 |
 | B 站在线播放 | 获取过 DASH 音视频地址，但直连 CDN 曾返回 HTTP 403，尚未确认可用 |

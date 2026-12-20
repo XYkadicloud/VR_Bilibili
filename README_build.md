@@ -49,4 +49,6 @@ release APK 在工作流没有 `client/android/key.properties` 时使用 runner 
 
 应用清单设置 `android:installLocation="preferExternal"`，请求系统优先安装到外部存储，最终位置由 Android 决定。SD 卡卸载、拔出，或切换到会卸载 SD 卡的 USB 大容量存储模式时，系统会终止应用，重新挂载前无法使用。
 
-本项目不在本机执行 Gradle 或 Flutter 构建。上一轮 ARM64、x86_64 和 Cardboard AAR 已由 GitHub Actions 构建成功。该结果只证明云端构建通过。当前模拟器 ADB 不可达，在线播放、登录、评论、真实片源的 VR 投影、手柄与头显体验仍需在可连接的 MuMu 和手机上验证。B 站 CDN 曾对播放地址返回 HTTP 403，应用不伪造客户端身份或请求头绕过服务限制。
+本项目不在本机执行 Gradle 或 Flutter 构建。Actions run `50592272653` 的 ARM64 release、x86_64 debug 和两个 Cardboard AAR job 均成功。ARM64 release artifact ZIP 为 50,193,930 字节，上一轮 ARM64 debug artifact ZIP 为 128,144,901 字节，压缩包体积约少 61%。artifact API 提供的是 ZIP 大小，精确 APK 文件大小未从公开 job 日志取得。
+
+当前模拟器 ADB 不可达，在线播放、登录、评论、真实片源的 VR 投影、手柄与头显体验仍需在可连接的 MuMu 和手机上验证。B 站 CDN 曾对播放地址返回 HTTP 403，应用不伪造客户端身份或请求头绕过服务限制。
